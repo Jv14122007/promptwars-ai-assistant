@@ -84,6 +84,17 @@ CREATE TABLE IF NOT EXISTS procurement_decisions (
     created_at TEXT NOT NULL,
     decided_at TEXT DEFAULT ''
 );
+
+CREATE INDEX IF NOT EXISTS idx_batches_fac_med_qty
+    ON inventory_batches(facility_id, medicine_id, quantity);
+CREATE INDEX IF NOT EXISTS idx_batches_expiry
+    ON inventory_batches(expiry_date);
+CREATE INDEX IF NOT EXISTS idx_consumption_date_pair
+    ON consumption_history(consumption_date, facility_id, medicine_id);
+CREATE INDEX IF NOT EXISTS idx_transfer_status
+    ON transfer_decisions(status);
+CREATE INDEX IF NOT EXISTS idx_procurement_fac_med
+    ON procurement_decisions(facility_id, medicine_id);
 """
 
 
@@ -101,8 +112,15 @@ def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
 
 def init_db(db_path: Optional[str] = None, seed: bool = True) -> None:
     """Initialize SQLite schema and populate simulated data if empty."""
-    conn = get_connection(db_path)
+    resolved_path = db_path or Config.DATABASE_PATH
+    conn = get_connection(resolved_path)
     try:
+        if resolved_path not in (":memory:", "NUL") and not resolved_path.startswith("file:"):
+            try:
+                conn.execute("PRAGMA journal_mode = WAL;")
+                conn.execute("PRAGMA synchronous = NORMAL;")
+            except sqlite3.OperationalError:
+                pass
         conn.executescript(SCHEMA_SQL)
         conn.commit()
         if seed:

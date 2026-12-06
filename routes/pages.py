@@ -46,11 +46,11 @@ def inventory():
     try:
         facilities = [
             dict(r)
-            for r in conn.execute("SELECT * FROM facilities ORDER BY name ASC").fetchall()
+            for r in conn.execute("SELECT id, name, code FROM facilities ORDER BY name ASC").fetchall()
         ]
         medicines = [
             dict(r)
-            for r in conn.execute("SELECT * FROM medicines ORDER BY name ASC").fetchall()
+            for r in conn.execute("SELECT id, name, unit FROM medicines ORDER BY name ASC").fetchall()
         ]
         return render_template(
             "inventory.html",
@@ -74,11 +74,11 @@ def stockout():
         )
         facilities = [
             dict(r)
-            for r in conn.execute("SELECT * FROM facilities ORDER BY name ASC").fetchall()
+            for r in conn.execute("SELECT id, name, code FROM facilities ORDER BY name ASC").fetchall()
         ]
         medicines = [
             dict(r)
-            for r in conn.execute("SELECT * FROM medicines ORDER BY name ASC").fetchall()
+            for r in conn.execute("SELECT id, name FROM medicines ORDER BY name ASC").fetchall()
         ]
         summary = {
             "critical": sum(1 for p in predictions if p["risk_level"] == "Critical"),
@@ -112,11 +112,11 @@ def expiry():
         )
         facilities = [
             dict(r)
-            for r in conn.execute("SELECT * FROM facilities ORDER BY name ASC").fetchall()
+            for r in conn.execute("SELECT id, name, code FROM facilities ORDER BY name ASC").fetchall()
         ]
         medicines = [
             dict(r)
-            for r in conn.execute("SELECT * FROM medicines ORDER BY name ASC").fetchall()
+            for r in conn.execute("SELECT id, name FROM medicines ORDER BY name ASC").fetchall()
         ]
         return render_template(
             "expiry.html",
@@ -159,7 +159,7 @@ def procurement():
         )
         facilities = [
             dict(r)
-            for r in conn.execute("SELECT * FROM facilities ORDER BY name ASC").fetchall()
+            for r in conn.execute("SELECT id, name, code FROM facilities ORDER BY name ASC").fetchall()
         ]
         decisions = [
             dict(r)

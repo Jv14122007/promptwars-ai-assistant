@@ -15,15 +15,40 @@ def generate_procurement_plan(
     target_coverage_days: int = Config.DEFAULT_TARGET_COVERAGE_DAYS,
     facility_id: Optional[int] = None,
     ref_date: Optional[date] = None,
+    predictions: Optional[List[Dict[str, Any]]] = None,
+    redist_data: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Calculate suggested purchase quantities with transparent mathematical explanations."""
     target_days = max(7, min(180, int(target_coverage_days)))
     today = ref_date or date.today()
 
-    predictions = compute_stockout_predictions(
-        conn, facility_id=facility_id, ref_date=today
-    )
-    redist = generate_redistribution_recommendations(conn, ref_date=today)
+    if predictions is None:
+        if facility_id is None:
+            predictions = compute_stockout_predictions(conn, ref_date=today)
+            if redist_data is None:
+                redist_data = generate_redistribution_recommendations(
+                    conn, ref_date=today, predictions=predictions
+                )
+        else:
+            if redist_data is None:
+                all_predictions = compute_stockout_predictions(conn, ref_date=today)
+                redist_data = generate_redistribution_recommendations(
+                    conn, ref_date=today, predictions=all_predictions
+                )
+                predictions = [p for p in all_predictions if p["facility_id"] == facility_id]
+            else:
+                predictions = compute_stockout_predictions(
+                    conn, facility_id=facility_id, ref_date=today
+                )
+    elif redist_data is None:
+        if facility_id is None:
+            redist_data = generate_redistribution_recommendations(
+                conn, ref_date=today, predictions=predictions
+            )
+        else:
+            redist_data = generate_redistribution_recommendations(conn, ref_date=today)
+
+    redist = redist_data
 
     # Map inbound recommended transfers per (dest_facility_id, medicine_id)
     inbound_map: Dict[tuple, int] = {}

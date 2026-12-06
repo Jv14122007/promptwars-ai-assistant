@@ -1,5 +1,6 @@
 """JSON REST API endpoints with validation and error handling."""
-
+import re
+from urllib.parse import urlsplit
 from datetime import date, datetime
 from flask import Blueprint, current_app, jsonify, request
 
@@ -24,6 +25,35 @@ from services.redistribution import (
 
 api_bp = Blueprint("api", __name__, url_prefix="/api")
 
+@api_bp.before_request
+def protect_mutating_requests():
+    if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return None
+
+    # Reject cross-origin requests when Origin or Referer is supplied.
+    source = request.headers.get("Origin") or request.headers.get("Referer")
+
+    if source:
+        source_url = urlsplit(source)
+
+        if (
+            not source_url.netloc
+            or source_url.netloc.lower() != request.host.lower()
+        ):
+            return jsonify({"error": "Cross-origin request rejected."}), 403
+
+    # Require JSON for requests that carry data.
+    if request.method in ("POST", "PUT", "PATCH"):
+        if not request.is_json:
+            return jsonify({"error": "Content-Type must be application/json."}), 415
+
+        payload = request.get_json(silent=True)
+
+        if not isinstance(payload, dict):
+            return jsonify({"error": "A valid JSON object is required."}), 400
+
+    return None
+
 
 def _conn():
     return get_connection(current_app.config.get("DATABASE_PATH"))
@@ -38,15 +68,60 @@ def _validate_iso_date(value: str, field_name: str) -> str:
 
 
 def _validate_positive_int(value, field_name: str, allow_zero: bool = False) -> int:
-    try:
-        num = int(value)
-    except (TypeError, ValueError):
+    if isinstance(value, bool):
+        raise ValueError(f"'{field_name}' must be an integer.")
+
+    if isinstance(value, int):
+        num = value
+    elif isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+        num = int(value.strip())
+    else:
         raise ValueError(f"'{field_name}' must be a valid integer.")
+
+    if num > 1_000_000:
+        raise ValueError(f"'{field_name}' exceeds the maximum allowed value.")
+
     if allow_zero and num < 0:
         raise ValueError(f"'{field_name}' cannot be negative.")
+
     if not allow_zero and num <= 0:
         raise ValueError(f"'{field_name}' must be greater than zero.")
+
     return num
+
+
+def _validate_batch_number(value) -> str:
+    if not isinstance(value, str):
+        raise ValueError("'batch_number' must be text.")
+
+    batch_number = value.strip()
+
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", batch_number):
+        raise ValueError(
+            "'batch_number' must contain only letters, numbers, dots, underscores, or hyphens (maximum 40 characters)."
+        )
+
+    return batch_number
+
+
+def _validate_text(value, field_name: str, max_length: int, required=True) -> str:
+    if value is None:
+        value = ""
+
+    if not isinstance(value, str):
+        raise ValueError(f"'{field_name}' must be text.")
+
+    value = value.strip()
+
+    if required and not value:
+        raise ValueError(f"'{field_name}' is required.")
+
+    if len(value) > max_length:
+        raise ValueError(
+            f"'{field_name}' must be {max_length} characters or fewer."
+        )
+
+    return value
 
 
 @api_bp.route("/dashboard", methods=["GET"])
@@ -86,6 +161,10 @@ def api_inventory_list():
         medicine_id = request.args.get("medicine_id", type=int)
         search = (request.args.get("q") or "").strip().lower()
 
+        if len(search) > 80:
+            return jsonify({"error": "Search must be 80 characters or fewer."}), 400
+
+        search = search.replace("!", "!!").replace("%", "!%").replace("_", "!_")
         filters = []
         params = []
         if facility_id:
@@ -95,7 +174,11 @@ def api_inventory_list():
             filters.append("b.medicine_id = ?")
             params.append(medicine_id)
         if search:
-            filters.append("(LOWER(b.batch_number) LIKE ? OR LOWER(m.name) LIKE ? OR LOWER(f.name) LIKE ?)")
+            filters.append(
+                "(LOWER(b.batch_number) LIKE ? ESCAPE '!' "
+                "OR LOWER(m.name) LIKE ? ESCAPE '!' "
+                "OR LOWER(f.name) LIKE ? ESCAPE '!')"
+            )
             like = f"%{search}%"
             params.extend([like, like, like])
 
@@ -145,11 +228,7 @@ def api_inventory_create():
     try:
         facility_id = _validate_positive_int(data.get("facility_id"), "facility_id")
         medicine_id = _validate_positive_int(data.get("medicine_id"), "medicine_id")
-        batch_number = str(data.get("batch_number") or "").strip()
-        if not batch_number:
-            raise ValueError("'batch_number' is required.")
-        if len(batch_number) > 40:
-            raise ValueError("'batch_number' must be 40 characters or fewer.")
+        batch_number = _validate_batch_number(data.get("batch_number"))
 
         quantity = _validate_positive_int(data.get("quantity"), "quantity", allow_zero=True)
         expiry_date = _validate_iso_date(data.get("expiry_date") or "", "expiry_date")
@@ -204,9 +283,9 @@ def api_inventory_update(batch_id: int):
             if "medicine_id" in data
             else existing["medicine_id"]
         )
-        batch_number = str(
+        batch_number = _validate_batch_number(
             data.get("batch_number", existing["batch_number"])
-        ).strip()
+        )
         if not batch_number:
             raise ValueError("'batch_number' cannot be empty.")
 
@@ -319,14 +398,25 @@ def api_redistribution_decision():
         medicine_id = _validate_positive_int(data.get("medicine_id"), "medicine_id")
         source_id = _validate_positive_int(data.get("source_facility_id"), "source_facility_id")
         dest_id = _validate_positive_int(data.get("dest_facility_id"), "dest_facility_id")
-        batch_id = int(data["batch_id"]) if data.get("batch_id") else None
+        batch_id = (
+            _validate_positive_int(data["batch_id"], "batch_id")
+            if data.get("batch_id") is not None
+            else None
+        )
         quantity = _validate_positive_int(data.get("quantity"), "quantity")
-        status = str(data.get("status") or "").strip()
-        decided_by = str(data.get("decided_by") or "").strip()
-        if not decided_by:
-            raise ValueError("'decided_by' (reviewer name) is required for human approval.")
-        reason = str(data.get("reason") or "Operational redistribution review").strip()
-        reviewer_note = str(data.get("reviewer_note") or "").strip()
+        status = _validate_text(data.get("status"), "status", 20)
+        decided_by = _validate_text(data.get("decided_by"), "decided_by", 100)
+        reason = _validate_text(
+            data.get("reason") or "Operational redistribution review",
+            "reason",
+            1000,
+        )
+        reviewer_note = _validate_text(
+            data.get("reviewer_note", ""),
+            "reviewer_note",
+            250,
+            required=False,
+        )
 
         decision_id = record_transfer_decision(
             conn=conn,
@@ -358,9 +448,9 @@ def api_redistribution_execute(decision_id: int):
     data = request.get_json(silent=True) or {}
     conn = _conn()
     try:
-        executed_by = str(data.get("executed_by") or "").strip()
-        if not executed_by:
-            raise ValueError("'executed_by' (authorized dispatcher name) is required.")
+        executed_by = _validate_text(
+            data.get("executed_by"), "executed_by", 100
+        )
         result = execute_approved_transfer(conn, decision_id, executed_by)
         return jsonify({"message": "Approved transfer dispatched successfully.", **result})
     except ValueError as exc:
@@ -397,13 +487,15 @@ def api_procurement_decision():
             if data.get("approved_qty") is not None
             else recommended_qty
         )
-        status = str(data.get("status") or "").strip()
+        status = _validate_text(data.get("status"), "status", 20)
         if status not in ("Approved", "Dismissed"):
             raise ValueError("Status must be 'Approved' or 'Dismissed'.")
-        decided_by = str(data.get("decided_by") or "").strip()
-        if not decided_by:
-            raise ValueError("'decided_by' (reviewer name) is required.")
-        reason = str(data.get("reason") or "Procurement review").strip()
+        decided_by = _validate_text(data.get("decided_by"), "decided_by", 100)
+        reason = _validate_text(
+            data.get("reason") or "Procurement review",
+            "reason",
+            1000,
+        )
         now_str = datetime.now().isoformat(timespec="seconds")
 
         cur = conn.execute(

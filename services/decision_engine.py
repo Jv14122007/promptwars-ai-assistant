@@ -52,29 +52,58 @@ def get_dashboard_overview(
     today = ref_date or date.today()
     predictions = compute_stockout_predictions(conn, ref_date=today)
     expiry_data = compute_expiry_intelligence(conn, ref_date=today)
-    redist_data = generate_redistribution_recommendations(conn, ref_date=today)
-    procurement_data = generate_procurement_plan(conn, ref_date=today)
+    redist_data = generate_redistribution_recommendations(
+        conn, ref_date=today, predictions=predictions, expiry_data=expiry_data
+    )
+    procurement_data = generate_procurement_plan(
+        conn, ref_date=today, predictions=predictions, redist_data=redist_data
+    )
 
     total_medicines = conn.execute("SELECT COUNT(*) AS cnt FROM medicines").fetchone()["cnt"]
-    total_facilities = conn.execute("SELECT COUNT(*) AS cnt FROM facilities").fetchone()["cnt"]
+    facilities = conn.execute(
+        "SELECT id, name, code, facility_type, city, cold_chain_capable FROM facilities ORDER BY id ASC"
+    ).fetchall()
+    total_facilities = len(facilities)
 
-    at_risk_pairs = [p for p in predictions if p["risk_level"] in ("Critical", "High")]
-    at_risk_med_ids = {p["medicine_id"] for p in at_risk_pairs}
-    expiring_soon_batches = [
-        b for b in expiry_data["batches"] if 0 < b["days_to_expiry"] <= 90
-    ]
-    expiring_med_ids = {b["medicine_id"] for b in expiring_soon_batches}
+    # Single-pass grouping by facility_id and KPI aggregation
+    preds_by_fac: Dict[int, List[Dict[str, Any]]] = {}
+    at_risk_pairs_count = 0
+    at_risk_med_ids = set()
+    for p in predictions:
+        preds_by_fac.setdefault(p["facility_id"], []).append(p)
+        if p["risk_level"] in ("Critical", "High"):
+            at_risk_pairs_count += 1
+            at_risk_med_ids.add(p["medicine_id"])
 
-    # Facility overview breakdown
-    facilities = conn.execute("SELECT * FROM facilities ORDER BY id ASC").fetchall()
+    expiring_by_fac: Dict[int, int] = {}
+    expiring_batches_count = 0
+    expiring_med_ids = set()
+    for b in expiry_data["batches"]:
+        if 0 < b["days_to_expiry"] <= 90:
+            expiring_batches_count += 1
+            expiring_med_ids.add(b["medicine_id"])
+            fid = b["facility_id"]
+            expiring_by_fac[fid] = expiring_by_fac.get(fid, 0) + 1
+
     facility_overview = []
     for f in facilities:
         fid = f["id"]
-        f_preds = [p for p in predictions if p["facility_id"] == fid]
-        f_expiring = [
-            b for b in expiry_data["batches"]
-            if b["facility_id"] == fid and 0 < b["days_to_expiry"] <= 90
-        ]
+        f_preds = preds_by_fac.get(fid, [])
+        usable_units = 0
+        inv_value = 0.0
+        critical_cnt = 0
+        high_cnt = 0
+        surplus_cnt = 0
+        for p in f_preds:
+            usable_units += p["usable_stock"]
+            inv_value += p["usable_stock"] * p["unit_cost"]
+            if p["risk_level"] == "Critical":
+                critical_cnt += 1
+            elif p["risk_level"] == "High":
+                high_cnt += 1
+            if p["is_surplus"]:
+                surplus_cnt += 1
+
         facility_overview.append(
             {
                 "facility_id": fid,
@@ -83,14 +112,12 @@ def get_dashboard_overview(
                 "facility_type": f["facility_type"],
                 "city": f["city"],
                 "cold_chain_capable": bool(f["cold_chain_capable"]),
-                "total_usable_units": sum(p["usable_stock"] for p in f_preds),
-                "inventory_value": round(
-                    sum(p["usable_stock"] * p["unit_cost"] for p in f_preds), 2
-                ),
-                "critical_count": sum(1 for p in f_preds if p["risk_level"] == "Critical"),
-                "high_risk_count": sum(1 for p in f_preds if p["risk_level"] == "High"),
-                "surplus_count": sum(1 for p in f_preds if p["is_surplus"]),
-                "expiring_batches_count": len(f_expiring),
+                "total_usable_units": usable_units,
+                "inventory_value": round(inv_value, 2),
+                "critical_count": critical_cnt,
+                "high_risk_count": high_cnt,
+                "surplus_count": surplus_cnt,
+                "expiring_batches_count": expiring_by_fac.get(fid, 0),
             }
         )
 
@@ -112,9 +139,9 @@ def get_dashboard_overview(
             "total_medicines": total_medicines,
             "facilities_monitored": total_facilities,
             "medicines_at_risk": len(at_risk_med_ids),
-            "at_risk_facility_pairs": len(at_risk_pairs),
+            "at_risk_facility_pairs": at_risk_pairs_count,
             "medicines_expiring_soon": len(expiring_med_ids),
-            "expiring_batches_90d": len(expiring_soon_batches),
+            "expiring_batches_90d": expiring_batches_count,
             "recommended_transfers": redist_data["summary"]["total_recommended"],
             "procurement_orders_needed": procurement_data["summary"]["total_items"],
             "potential_wastage_value": expiry_data["summary"]["total_wastage_value"],
@@ -145,10 +172,34 @@ def build_decision_feed(
 ) -> List[Dict[str, Any]]:
     """Produce a unified, explainable AI decision feed across all 4 intelligence pillars."""
     if conn is not None:
-        predictions = predictions or compute_stockout_predictions(conn)
-        expiry_data = expiry_data or compute_expiry_intelligence(conn)
-        redist_data = redist_data or generate_redistribution_recommendations(conn)
-        procurement_data = procurement_data or generate_procurement_plan(conn)
+        need_all = not category_filter or category_filter == "All"
+        need_stockout = need_all or category_filter in (
+            "Stockout Risk",
+            "Redistribution",
+            "Procurement",
+        )
+        need_expiry = need_all or category_filter in (
+            "Expiry Risk",
+            "Redistribution",
+            "Procurement",
+        )
+        need_redist = need_all or category_filter in ("Redistribution", "Procurement")
+        need_proc = need_all or category_filter == "Procurement"
+
+        if need_stockout and predictions is None:
+            predictions = compute_stockout_predictions(conn)
+        if need_expiry and expiry_data is None:
+            expiry_data = compute_expiry_intelligence(
+                conn, include_reasoning=(need_all or category_filter == "Expiry Risk")
+            )
+        if need_redist and redist_data is None:
+            redist_data = generate_redistribution_recommendations(
+                conn, predictions=predictions, expiry_data=expiry_data
+            )
+        if need_proc and procurement_data is None:
+            procurement_data = generate_procurement_plan(
+                conn, predictions=predictions, redist_data=redist_data
+            )
 
     feed: List[Dict[str, Any]] = []
 

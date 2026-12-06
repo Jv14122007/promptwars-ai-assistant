@@ -120,6 +120,35 @@ class TestRedistributionAndProcurement(unittest.TestCase):
         self.assertIsNotNone(dest_batch)
         self.assertEqual(dest_batch["quantity"], rec["recommended_qty"])
 
+        # Step 3: Re-executing the same transfer must be rejected
+        with self.assertRaises(ValueError):
+            execute_approved_transfer(self.conn, decision_id, "Logistics Lead")
+
+        # Source stock must remain unchanged after the rejected attempt
+        src_after_second_exec = self.conn.execute(
+            "SELECT quantity FROM inventory_batches WHERE id = ?",
+            (rec["batch_id"],),
+        ).fetchone()["quantity"]
+
+        self.assertEqual(src_after_second_exec, src_after_exec)
+
+        # Exactly one destination batch must exist
+        dest_count = self.conn.execute(
+            "SELECT COUNT(*) FROM inventory_batches "
+            "WHERE facility_id = ? AND batch_number = ?",
+            (rec["dest_facility_id"], exec_res["new_batch_number"]),
+        ).fetchone()[0]
+
+        self.assertEqual(dest_count, 1)
+
+        # Transfer decision must remain Executed
+        status = self.conn.execute(
+            "SELECT status FROM transfer_decisions WHERE id = ?",
+            (decision_id,),
+        ).fetchone()["status"]
+
+        self.assertEqual(status, "Executed")
+
     def test_procurement_plan_uses_lead_time_and_inbound_transfers(self):
         plan = generate_procurement_plan(self.conn, target_coverage_days=30)
         recs = plan["recommendations"]

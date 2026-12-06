@@ -55,6 +55,8 @@ def generate_redistribution_recommendations(
     conn: sqlite3.Connection,
     constraints: Optional[Dict[str, Any]] = None,
     ref_date: Optional[date] = None,
+    predictions: Optional[List[Dict[str, Any]]] = None,
+    expiry_data: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Match surplus facilities with shortage facilities respecting all constraints.
 
@@ -64,8 +66,12 @@ def generate_redistribution_recommendations(
     today = ref_date or date.today()
     today_iso = today.isoformat()
 
-    predictions = compute_stockout_predictions(conn, ref_date=today)
-    expiry_data = compute_expiry_intelligence(conn, ref_date=today)
+    if predictions is None:
+        predictions = compute_stockout_predictions(conn, ref_date=today)
+    if expiry_data is None:
+        expiry_data = compute_expiry_intelligence(
+            conn, ref_date=today, include_reasoning=False
+        )
 
     # Facility coordinate lookup
     fac_rows = conn.execute(
@@ -93,12 +99,21 @@ def generate_redistribution_recommendations(
         if r["status"] in ("Approved", "Rejected")
     }
 
-    # Map valid donor batches sorted FEFO
+    # Map valid donor batches sorted FEFO (copy only mutable/needed fields)
     batches_by_pair: Dict[tuple, List[Dict[str, Any]]] = {}
     for b in expiry_data["batches"]:
         if b["days_to_expiry"] >= cfg["min_expiry_buffer_days"] and b["quantity"] > 0:
             key = (b["facility_id"], b["medicine_id"])
-            batches_by_pair.setdefault(key, []).append(dict(b))
+            batches_by_pair.setdefault(key, []).append(
+                {
+                    "batch_id": b["batch_id"],
+                    "batch_number": b["batch_number"],
+                    "expiry_date": b["expiry_date"],
+                    "days_to_expiry": b["days_to_expiry"],
+                    "quantity": b["quantity"],
+                    "potential_wastage_units": b["potential_wastage_units"],
+                }
+            )
 
     # Group predictions by medicine_id
     by_med: Dict[int, List[Dict[str, Any]]] = {}
@@ -371,81 +386,128 @@ def execute_approved_transfer(
     decision_id: int,
     executed_by: str,
 ) -> Dict[str, Any]:
-    """Execute an already-human-approved transfer inside an atomic SQLite transaction."""
-    decision = conn.execute(
-        "SELECT * FROM transfer_decisions WHERE id = ?",
-        (decision_id,),
-    ).fetchone()
-    if not decision:
-        raise ValueError("Transfer decision record not found.")
-    if decision["status"] != "Approved":
-        raise ValueError(
-            f"Only 'Approved' transfers can be dispatched (current status: {decision['status']})."
+    """Execute an approved transfer atomically, preventing duplicate dispatch."""
+
+    try:
+        # Acquire the write lock before checking approval status.
+        conn.execute("BEGIN IMMEDIATE")
+
+        decision = conn.execute(
+            "SELECT * FROM transfer_decisions WHERE id = ?",
+            (decision_id,),
+        ).fetchone()
+
+        if not decision:
+            raise ValueError("Transfer decision record not found.")
+
+        if decision["status"] != "Approved":
+            raise ValueError(
+                f"Only 'Approved' transfers can be dispatched "
+                f"(current status: {decision['status']})."
+            )
+
+        qty_to_move = decision["quantity"]
+        batch_id = decision["batch_id"]
+        now_str = datetime.now().isoformat(timespec="seconds")
+        today_iso = date.today().isoformat()
+
+        # Locate the source batch.
+        if batch_id:
+            src_batch = conn.execute(
+                """
+                SELECT * FROM inventory_batches
+                WHERE id = ? AND facility_id = ? AND medicine_id = ?
+                """,
+                (
+                    batch_id,
+                    decision["source_facility_id"],
+                    decision["medicine_id"],
+                ),
+            ).fetchone()
+        else:
+            src_batch = conn.execute(
+                """
+                SELECT * FROM inventory_batches
+                WHERE facility_id = ?
+                  AND medicine_id = ?
+                  AND quantity >= ?
+                  AND expiry_date > ?
+                ORDER BY expiry_date ASC
+                LIMIT 1
+                """,
+                (
+                    decision["source_facility_id"],
+                    decision["medicine_id"],
+                    qty_to_move,
+                    today_iso,
+                ),
+            ).fetchone()
+
+        if not src_batch or src_batch["quantity"] < qty_to_move:
+            raise ValueError(
+                "Insufficient stock remaining in source batch to dispatch transfer."
+            )
+
+        # Deduct stock only if sufficient quantity still exists.
+        update_stock = conn.execute(
+            """
+            UPDATE inventory_batches
+            SET quantity = quantity - ?
+            WHERE id = ? AND quantity >= ?
+            """,
+            (qty_to_move, src_batch["id"], qty_to_move),
         )
 
-    qty_to_move = decision["quantity"]
-    batch_id = decision["batch_id"]
-    now_str = datetime.now().isoformat(timespec="seconds")
-    today_iso = date.today().isoformat()
+        if update_stock.rowcount != 1:
+            raise ValueError("Source stock changed. Please review the transfer again.")
 
-    # Locate source batch (specified batch or earliest valid FEFO batch)
-    if batch_id:
-        src_batch = conn.execute(
-            "SELECT * FROM inventory_batches WHERE id = ? AND facility_id = ? AND medicine_id = ?",
-            (batch_id, decision["source_facility_id"], decision["medicine_id"]),
-        ).fetchone()
-    else:
-        src_batch = conn.execute(
+        transfer_batch_num = f"{src_batch['batch_number']}-TR"
+
+        # Create the destination batch.
+        conn.execute(
             """
-            SELECT * FROM inventory_batches
-            WHERE facility_id = ? AND medicine_id = ? AND quantity >= ? AND expiry_date > ?
-            ORDER BY expiry_date ASC LIMIT 1
+            INSERT INTO inventory_batches
+                (facility_id, medicine_id, batch_number, quantity,
+                 expiry_date, received_date, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (decision["source_facility_id"], decision["medicine_id"], qty_to_move, today_iso),
-        ).fetchone()
+            (
+                decision["dest_facility_id"],
+                decision["medicine_id"],
+                transfer_batch_num,
+                qty_to_move,
+                src_batch["expiry_date"],
+                today_iso,
+                now_str,
+            ),
+        )
 
-    if not src_batch or src_batch["quantity"] < qty_to_move:
-        raise ValueError("Insufficient stock remaining in source batch to dispatch transfer.")
+        note_suffix = f" [Dispatched by {executed_by} on {today_iso}]"
 
-    new_src_qty = src_batch["quantity"] - qty_to_move
-    conn.execute(
-        "UPDATE inventory_batches SET quantity = ? WHERE id = ?",
-        (new_src_qty, src_batch["id"]),
-    )
+        # Change status only if it is still Approved.
+        update_decision = conn.execute(
+            """
+            UPDATE transfer_decisions
+            SET status = 'Executed',
+                reviewer_note = COALESCE(reviewer_note, '') || ?,
+                decided_at = ?
+            WHERE id = ? AND status = 'Approved'
+            """,
+            (note_suffix, now_str, decision_id),
+        )
 
-    transfer_batch_num = f"{src_batch['batch_number']}-TR"
-    conn.execute(
-        """
-        INSERT INTO inventory_batches
-            (facility_id, medicine_id, batch_number, quantity, expiry_date, received_date, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            decision["dest_facility_id"],
-            decision["medicine_id"],
-            transfer_batch_num,
-            qty_to_move,
-            src_batch["expiry_date"],
-            today_iso,
-            now_str,
-        ),
-    )
+        if update_decision.rowcount != 1:
+            raise ValueError("Transfer has already been processed.")
 
-    note_suffix = f" [Dispatched by {executed_by} on {today_iso}]"
-    conn.execute(
-        """
-        UPDATE transfer_decisions
-        SET status = 'Executed',
-            reviewer_note = COALESCE(reviewer_note, '') || ?,
-            decided_at = ?
-        WHERE id = ?
-        """,
-        (note_suffix, now_str, decision_id),
-    )
-    conn.commit()
-    return {
-        "decision_id": decision_id,
-        "status": "Executed",
-        "transferred_qty": qty_to_move,
-        "new_batch_number": transfer_batch_num,
-    }
+        conn.commit()
+
+        return {
+            "decision_id": decision_id,
+            "status": "Executed",
+            "transferred_qty": qty_to_move,
+            "new_batch_number": transfer_batch_num,
+        }
+
+    except Exception:
+        conn.rollback()
+        raise

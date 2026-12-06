@@ -131,10 +131,42 @@
 let batchModal;
 let currentBatches = [];
 
+
 document.addEventListener('DOMContentLoaded', () => {
   batchModal = new bootstrap.Modal(document.getElementById('batchModal'));
+
+  const tbody = document.getElementById('inventoryTableBody');
+
+  tbody.addEventListener('click', (event) => {
+    const editButton = event.target.closest('[data-edit-batch]');
+    const deleteButton = event.target.closest('[data-delete-batch]');
+
+    if (editButton) {
+      const id = Number(editButton.dataset.editBatch);
+
+      if (Number.isSafeInteger(id) && id > 0) {
+        openEditModal(id);
+      }
+    }
+
+    if (deleteButton) {
+      const id = Number(deleteButton.dataset.deleteBatch);
+
+      if (Number.isSafeInteger(id) && id > 0) {
+        const batch = currentBatches.find(
+          b => Number(b.id) === id
+        );
+
+        if (batch) {
+          deleteBatch(id, batch.batch_number);
+        }
+      }
+    }
+  });
+
   loadInventory();
 });
+
 
 function statusBadge(status, days) {
   if (status === 'Expired') return `<span class="badge badge-soft-danger">Expired (${Math.abs(days)}d ago)</span>`;
@@ -166,6 +198,47 @@ async function loadInventory() {
 }
 
 function renderInventoryTable(batches) {
+  const tbody = document.getElementById('inventoryTableBody');
+
+  if (!batches.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-muted">No matching inventory batches found.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = batches.map(b => `
+    <tr>
+      <td>
+        <div class="fw-semibold">${escapeHtml(b.facility_name)}</div>
+        <div class="small text-muted">${escapeHtml(b.facility_code)}</div>
+      </td>
+      <td>
+        <div class="fw-semibold">${escapeHtml(b.medicine_name)}</div>
+        <div class="small text-muted">${escapeHtml(b.sku)}${b.requires_cold_chain ? ' · <span class="text-info">Cold Chain</span>' : ''}</div>
+      </td>
+      <td><span class="font-monospace fw-medium">${escapeHtml(b.batch_number)}</span></td>
+      <td class="text-end fw-bold">${Number(b.quantity).toLocaleString()} <span class="fw-normal text-muted small">${escapeHtml(b.unit)}</span></td>
+      <td>${escapeHtml(b.expiry_date)}</td>
+      <td>${statusBadge(b.expiry_status, b.days_to_expiry)}</td>
+      <td class="text-end text-nowrap">
+        <button
+          class="btn btn-sm btn-outline-primary me-1"
+          data-edit-batch="${Number(b.id)}"
+          title="Edit batch"
+          type="button">
+          <i class="bi bi-pencil"></i>
+        </button>
+        <button
+          class="btn btn-sm btn-outline-danger"
+          data-delete-batch="${Number(b.id)}"
+          title="Delete batch"
+          type="button">
+          <i class="bi bi-trash"></i>
+        </button>
+      </td>
+    </tr>
+  `).join('');
+}
+
   const tbody = document.getElementById('inventoryTableBody');
   if (!batches.length) {
     tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-muted">No matching inventory batches found.</td></tr>';

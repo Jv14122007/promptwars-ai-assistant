@@ -20,6 +20,19 @@ class Config:
     DATABASE_PATH = _default_db_path(BASE_DIR)
     SECRET_KEY = os.environ.get("MEDSUPPLY_SECRET_KEY") or secrets.token_hex(32)
 
+    # Session & Request Security
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = "Lax"
+    SESSION_COOKIE_SECURE = (
+        os.environ.get("SESSION_COOKIE_SECURE", "").lower() == "true"
+        or bool(
+            os.environ.get("K_SERVICE")
+            or os.environ.get("RENDER")
+            or os.environ.get("RENDER_EXTERNAL_URL", "").startswith("https://")
+        )
+    )
+    MAX_CONTENT_LENGTH = 1 * 1024 * 1024  # 1 MB limit
+
     # Prediction & Planning Defaults
     CONSUMPTION_LOOKBACK_DAYS = 30
     DEFAULT_SAFETY_STOCK_DAYS = 10

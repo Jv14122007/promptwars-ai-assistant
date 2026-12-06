@@ -97,6 +97,142 @@ def get_consumption_stats(
     }
 
 
+_EMPTY_CONSUMPTION_STATS: Dict[str, Any] = {
+    "avg_daily_consumption": 0.0,
+    "recent_7d_avg": 0.0,
+    "prior_avg": 0.0,
+    "trend_pct": 0.0,
+    "total_30d_used": 0,
+    "days_observed": 0,
+}
+
+
+def _load_bulk_consumption_stats(
+    conn: sqlite3.Connection,
+    facility_id: Optional[int] = None,
+    medicine_id: Optional[int] = None,
+    lookback_days: int = Config.CONSUMPTION_LOOKBACK_DAYS,
+    ref_date: Optional[date] = None,
+) -> Dict[Tuple[int, int], Dict[str, Any]]:
+    """Aggregate historical consumption stats in a single SQL query without daily series."""
+    today = _get_ref_date(ref_date)
+    start_date = (today - timedelta(days=lookback_days)).isoformat()
+    end_date = today.isoformat()
+    recent_cutoff = (today - timedelta(days=7)).isoformat()
+
+    filters = ["consumption_date >= ?", "consumption_date <= ?"]
+    params: List[Any] = [
+        recent_cutoff,
+        recent_cutoff,
+        recent_cutoff,
+        recent_cutoff,
+        start_date,
+        end_date,
+    ]
+    if facility_id is not None:
+        filters.append("facility_id = ?")
+        params.append(facility_id)
+    if medicine_id is not None:
+        filters.append("medicine_id = ?")
+        params.append(medicine_id)
+
+    rows = conn.execute(
+        f"""
+        SELECT
+            facility_id,
+            medicine_id,
+            SUM(quantity_used) AS total_used,
+            COUNT(*) AS days_observed,
+            SUM(CASE WHEN consumption_date > ? THEN quantity_used ELSE 0 END) AS recent_sum,
+            SUM(CASE WHEN consumption_date > ? THEN 1 ELSE 0 END) AS recent_count,
+            SUM(CASE WHEN consumption_date <= ? THEN quantity_used ELSE 0 END) AS prior_sum,
+            SUM(CASE WHEN consumption_date <= ? THEN 1 ELSE 0 END) AS prior_count
+        FROM consumption_history
+        WHERE {' AND '.join(filters)}
+        GROUP BY facility_id, medicine_id
+        """,
+        params,
+    ).fetchall()
+
+    stats_by_pair: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    for r in rows:
+        days_observed = r["days_observed"]
+        if days_observed <= 0:
+            continue
+        total_used = r["total_used"]
+        avg_daily = round(total_used / days_observed, 2)
+
+        recent_count = r["recent_count"]
+        prior_count = r["prior_count"]
+        recent_avg = (
+            round(r["recent_sum"] / recent_count, 2)
+            if recent_count > 0
+            else avg_daily
+        )
+        prior_avg = (
+            round(r["prior_sum"] / prior_count, 2)
+            if prior_count > 0
+            else avg_daily
+        )
+        trend_pct = (
+            round(((recent_avg - prior_avg) / prior_avg) * 100.0, 1)
+            if prior_avg > 0
+            else 0.0
+        )
+
+        stats_by_pair[(r["facility_id"], r["medicine_id"])] = {
+            "avg_daily_consumption": avg_daily,
+            "recent_7d_avg": recent_avg,
+            "prior_avg": prior_avg,
+            "trend_pct": trend_pct,
+            "total_30d_used": total_used,
+            "days_observed": days_observed,
+        }
+
+    return stats_by_pair
+
+
+def _load_bulk_batch_totals(
+    conn: sqlite3.Connection,
+    today_iso: str,
+    facility_id: Optional[int] = None,
+    medicine_id: Optional[int] = None,
+) -> Dict[Tuple[int, int], Dict[str, int]]:
+    """Aggregate usable stock, expired stock, and valid batch count in one SQL query."""
+    filters = ["quantity > 0"]
+    params: List[Any] = [today_iso, today_iso, today_iso]
+    if facility_id is not None:
+        filters.append("facility_id = ?")
+        params.append(facility_id)
+    if medicine_id is not None:
+        filters.append("medicine_id = ?")
+        params.append(medicine_id)
+
+    rows = conn.execute(
+        f"""
+        SELECT
+            facility_id,
+            medicine_id,
+            SUM(CASE WHEN expiry_date > ? THEN quantity ELSE 0 END) AS usable_stock,
+            SUM(CASE WHEN expiry_date <= ? THEN quantity ELSE 0 END) AS expired_stock,
+            SUM(CASE WHEN expiry_date > ? THEN 1 ELSE 0 END) AS valid_batch_count
+        FROM inventory_batches
+        WHERE {' AND '.join(filters)}
+        GROUP BY facility_id, medicine_id
+        """,
+        params,
+    ).fetchall()
+
+    return {
+        (r["facility_id"], r["medicine_id"]): {
+            "usable_stock": r["usable_stock"] or 0,
+            "expired_stock": r["expired_stock"] or 0,
+            "valid_batch_count": r["valid_batch_count"] or 0,
+        }
+        for r in rows
+    }
+
+
 def _load_active_pairs(
     conn: sqlite3.Connection,
     facility_id: Optional[int] = None,
@@ -158,27 +294,25 @@ def compute_stockout_predictions(
     today = _get_ref_date(ref_date)
     today_iso = today.isoformat()
     pairs = _load_active_pairs(conn, facility_id=facility_id, medicine_id=medicine_id)
+    batch_totals_map = _load_bulk_batch_totals(
+        conn, today_iso, facility_id=facility_id, medicine_id=medicine_id
+    )
+    stats_map = _load_bulk_consumption_stats(
+        conn, facility_id=facility_id, medicine_id=medicine_id, ref_date=today
+    )
 
     results: List[Dict[str, Any]] = []
     for pair in pairs:
         fid = pair["facility_id"]
         mid = pair["medicine_id"]
 
-        batches = conn.execute(
-            """
-            SELECT id, batch_number, quantity, expiry_date
-            FROM inventory_batches
-            WHERE facility_id = ? AND medicine_id = ? AND quantity > 0
-            ORDER BY expiry_date ASC
-            """,
-            (fid, mid),
-        ).fetchall()
-
-        usable_stock = sum(b["quantity"] for b in batches if b["expiry_date"] > today_iso)
-        expired_stock = sum(b["quantity"] for b in batches if b["expiry_date"] <= today_iso)
+        batch_totals = batch_totals_map.get((fid, mid))
+        usable_stock = batch_totals["usable_stock"] if batch_totals else 0
+        expired_stock = batch_totals["expired_stock"] if batch_totals else 0
+        valid_batch_count = batch_totals["valid_batch_count"] if batch_totals else 0
         total_stock = usable_stock + expired_stock
 
-        stats = get_consumption_stats(conn, fid, mid, ref_date=today)
+        stats = stats_map.get((fid, mid), _EMPTY_CONSUMPTION_STATS)
         avg_daily = stats["avg_daily_consumption"]
         lead_time = pair["supplier_lead_time_days"]
         safety_days = pair["safety_stock_days"]
@@ -240,7 +374,7 @@ def compute_stockout_predictions(
             )
             reasoning = (
                 f"Usable stock is {usable_stock:,} {pair['unit']} across "
-                f"{sum(1 for b in batches if b['expiry_date'] > today_iso)} valid batch(es).{expired_note} "
+                f"{valid_batch_count} valid batch(es).{expired_note} "
                 f"At a {stats['days_observed']}-day average consumption of {avg_daily} {pair['unit']}/day, "
                 f"stock will deplete in ~{days_left} days ({stockout_date}). "
                 f"{lead_note} {trend_desc}"
@@ -294,6 +428,7 @@ def compute_expiry_intelligence(
     facility_id: Optional[int] = None,
     medicine_id: Optional[int] = None,
     ref_date: Optional[date] = None,
+    include_reasoning: bool = True,
 ) -> Dict[str, Any]:
     """Detect batches expiring in 30/60/90 days and estimate FEFO potential wastage."""
     today = _get_ref_date(ref_date)
@@ -332,6 +467,10 @@ def compute_expiry_intelligence(
         params,
     ).fetchall()
 
+    stats_map = _load_bulk_consumption_stats(
+        conn, facility_id=facility_id, medicine_id=medicine_id, ref_date=today
+    )
+
     # Group by (facility_id, medicine_id) to simulate FEFO consumption across batches
     grouped: Dict[Tuple[int, int], List[sqlite3.Row]] = {}
     for row in rows:
@@ -345,7 +484,7 @@ def compute_expiry_intelligence(
     total_wastage_value = 0.0
 
     for (fid, mid), batch_list in grouped.items():
-        stats = get_consumption_stats(conn, fid, mid, ref_date=today)
+        stats = stats_map.get((fid, mid), _EMPTY_CONSUMPTION_STATS)
         avg_daily = stats["avg_daily_consumption"]
         days_consumed_so_far = 0.0
 
@@ -353,16 +492,18 @@ def compute_expiry_intelligence(
             exp_date = date.fromisoformat(b["expiry_date"])
             days_to_expiry = (exp_date - today).days
             qty = b["quantity"]
+            reasoning = ""
 
             if days_to_expiry <= 0:
                 bucket = "Expired"
                 bucket_key = "expired"
                 expected_consumed = 0
                 potential_wastage = qty
-                reasoning = (
-                    f"Batch {b['batch_number']} expired {abs(days_to_expiry)} day(s) ago on "
-                    f"{b['expiry_date']}. All {qty:,} {b['unit']} are non-usable and must be quarantined/disposed."
-                )
+                if include_reasoning:
+                    reasoning = (
+                        f"Batch {b['batch_number']} expired {abs(days_to_expiry)} day(s) ago on "
+                        f"{b['expiry_date']}. All {qty:,} {b['unit']} are non-usable and must be quarantined/disposed."
+                    )
             else:
                 if days_to_expiry <= 30:
                     bucket = "Expiring <= 30d"
@@ -382,19 +523,21 @@ def compute_expiry_intelligence(
                     expected_consumed = min(qty, int(round(avg_daily * available_window)))
                     potential_wastage = max(0, qty - expected_consumed)
                     days_consumed_so_far += expected_consumed / avg_daily
-                    reasoning = (
-                        f"Expires in {days_to_expiry} days ({b['expiry_date']}). "
-                        f"Under FEFO consumption at {avg_daily} {b['unit']}/day, this facility is expected "
-                        f"to consume ~{expected_consumed:,} {b['unit']} before expiry, leaving "
-                        f"{potential_wastage:,} {b['unit']} at wastage risk."
-                    )
+                    if include_reasoning:
+                        reasoning = (
+                            f"Expires in {days_to_expiry} days ({b['expiry_date']}). "
+                            f"Under FEFO consumption at {avg_daily} {b['unit']}/day, this facility is expected "
+                            f"to consume ~{expected_consumed:,} {b['unit']} before expiry, leaving "
+                            f"{potential_wastage:,} {b['unit']} at wastage risk."
+                        )
                 else:
                     expected_consumed = 0
                     potential_wastage = qty
-                    reasoning = (
-                        f"Expires in {days_to_expiry} days ({b['expiry_date']}), with zero recent "
-                        f"consumption recorded—all {qty:,} {b['unit']} face expiry wastage unless redistributed."
-                    )
+                    if include_reasoning:
+                        reasoning = (
+                            f"Expires in {days_to_expiry} days ({b['expiry_date']}), with zero recent "
+                            f"consumption recorded—all {qty:,} {b['unit']} face expiry wastage unless redistributed."
+                        )
 
             wastage_val = round(potential_wastage * b["unit_cost"], 2)
             bucket_counts[bucket_key] += 1
