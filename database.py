@@ -2,6 +2,7 @@
 
 from datetime import date, datetime, timedelta
 import math
+import os
 import sqlite3
 from typing import Optional
 
@@ -89,7 +90,10 @@ CREATE TABLE IF NOT EXISTS procurement_decisions (
 def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
     """Create a SQLite connection with Row factory and foreign keys enabled."""
     path = db_path or Config.DATABASE_PATH
-    conn = sqlite3.connect(path)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=15.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
@@ -102,9 +106,12 @@ def init_db(db_path: Optional[str] = None, seed: bool = True) -> None:
         conn.executescript(SCHEMA_SQL)
         conn.commit()
         if seed:
+            conn.execute("BEGIN IMMEDIATE;")
             count = conn.execute("SELECT COUNT(*) AS cnt FROM facilities").fetchone()["cnt"]
             if count == 0:
                 seed_demo_data(conn)
+            else:
+                conn.commit()
     finally:
         conn.close()
 

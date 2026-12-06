@@ -1,17 +1,24 @@
 """Configuration settings for MedSupply – Predict, Plan, Prevent."""
 
 import os
+import secrets
+
+
+def _default_db_path(base_dir: str) -> str:
+    """Use /tmp on Cloud Run (K_SERVICE set) or local project dir otherwise."""
+    if os.environ.get("MEDSUPPLY_DB_PATH"):
+        return os.environ["MEDSUPPLY_DB_PATH"]
+    if os.environ.get("K_SERVICE"):
+        return "/tmp/medsupply.db"
+    return os.path.join(base_dir, "medsupply.db")
 
 
 class Config:
     """Application and decision-engine default configuration."""
 
     BASE_DIR = os.path.abspath(os.path.dirname(__file__))
-    DATABASE_PATH = os.environ.get(
-        "MEDSUPPLY_DB_PATH",
-        os.path.join(BASE_DIR, "medsupply.db"),
-    )
-    SECRET_KEY = os.environ.get("MEDSUPPLY_SECRET_KEY", "medsupply-hackathon-mvp-dev-key")
+    DATABASE_PATH = _default_db_path(BASE_DIR)
+    SECRET_KEY = os.environ.get("MEDSUPPLY_SECRET_KEY") or secrets.token_hex(32)
 
     # Prediction & Planning Defaults
     CONSUMPTION_LOOKBACK_DAYS = 30

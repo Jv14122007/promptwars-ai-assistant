@@ -1,0 +1,14 @@
+# Exclude local environment, git history, caches, tests, and local SQLite files from Cloud Run source uploads
+.git/
+.gitignore
+__pycache__/
+*.py[cod]
+*.db
+*.sqlite
+*.sqlite3
+instance/
+.venv/
+venv/
+env/
+.pytest_cache/
+tests/

@@ -1,6 +1,6 @@
 """Server-rendered page routes for MedSupply."""
 
-from flask import Blueprint, render_template, request
+from flask import Blueprint, current_app, render_template, request
 
 from database import get_connection
 from services.analytics import (
@@ -22,7 +22,7 @@ pages_bp = Blueprint("pages", __name__)
 
 
 def _get_conn():
-    return get_connection()
+    return get_connection(current_app.config.get("DATABASE_PATH"))
 
 
 @pages_bp.route("/")
