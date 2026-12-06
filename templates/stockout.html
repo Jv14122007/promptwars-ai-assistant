@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block content %}
+
+<!-- Summary Strip -->
+<div class="row g-3 mb-4">
+  <div class="col-6 col-md-3">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Critical Risk (&le;7d / &lt;Lead)</div>
+      <div class="ms-kpi-value text-danger mt-1">{{ summary.critical }}</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">High Risk</div>
+      <div class="ms-kpi-value text-warning mt-1">{{ summary.high }}</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Moderate Risk</div>
+      <div class="ms-kpi-value text-info mt-1">{{ summary.moderate }}</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Healthy / Surplus</div>
+      <div class="ms-kpi-value text-success mt-1">{{ summary.healthy }}</div>
+    </div>
+  </div>
+</div>
+
+<!-- Filter Bar -->
+<div class="ms-card mb-4">
+  <form method="GET" action="{{ url_for('pages.stockout') }}" class="p-3">
+    <div class="row g-2 align-items-end">
+      <div class="col-md-4">
+        <label class="form-label small fw-semibold mb-1">Facility</label>
+        <select name="facility_id" class="form-select form-select-sm">
+          <option value="">All Facilities</option>
+          {% for f in facilities %}
+          <option value="{{ f.id }}" {% if selected_facility == f.id %}selected{% endif %}>{{ f.name }} ({{ f.code }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-4">
+        <label class="form-label small fw-semibold mb-1">Medicine</label>
+        <select name="medicine_id" class="form-select form-select-sm">
+          <option value="">All Medicines</option>
+          {% for m in medicines %}
+          <option value="{{ m.id }}" {% if selected_medicine == m.id %}selected{% endif %}>{{ m.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-4 d-flex gap-2">
+        <button class="btn btn-sm btn-primary" type="submit"><i class="bi bi-funnel me-1"></i> Apply Filter</button>
+        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('pages.stockout') }}">Reset</a>
+      </div>
+    </div>
+  </form>
+</div>
+
+<!-- Stockout Predictions Table with Transparent Reasoning -->
+<div class="ms-card">
+  <div class="ms-card-header">
+    <div>
+      <h2 class="ms-card-title">Stockout Risk Predictions &amp; Explainable Reasoning</h2>
+      <div class="small text-muted">Calculated from 30-day consumption history and valid non-expired usable stock</div>
+    </div>
+    <span class="badge badge-soft-info px-3 py-2">{{ predictions|length }} Tracked Pairs</span>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-hover ms-table mb-0">
+      <thead>
+        <tr>
+          <th>Facility &amp; Medicine</th>
+          <th class="text-end">Usable Stock</th>
+          <th class="text-end">Avg Daily Usage</th>
+          <th class="text-end">Days Left</th>
+          <th class="text-end">Lead Time</th>
+          <th>Risk Level</th>
+          <th style="min-width: 340px;">Prediction Reasoning</th>
+          <th class="text-end">Trend</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in predictions %}
+        <tr>
+          <td>
+            <div class="fw-semibold">{{ p.medicine_name }}</div>
+            <div class="small text-muted">{{ p.facility_name }} ({{ p.facility_code }})</div>
+          </td>
+          <td class="text-end">
+            <span class="fw-bold">{{ "{:,}".format(p.usable_stock) }}</span>
+            <span class="small text-muted">{{ p.unit }}</span>
+            {% if p.expired_stock > 0 %}
+            <div class="small text-danger">(-{{ p.expired_stock }} expired)</div>
+            {% endif %}
+          </td>
+          <td class="text-end">
+            <span class="fw-semibold">{{ p.avg_daily_consumption }}</span>/day
+            {% if p.trend_pct >= 5 %}
+              <div class="small text-danger"><i class="bi bi-arrow-up-right"></i> +{{ p.trend_pct }}% 7d</div>
+            {% elif p.trend_pct <= -5 %}
+              <div class="small text-success"><i class="bi bi-arrow-down-right"></i> {{ p.trend_pct }}% 7d</div>
+            {% endif %}
+          </td>
+          <td class="text-end fw-bold">
+            {% if p.days_until_stockout is not none %}
+              {{ p.days_until_stockout }}d
+            {% else %}
+              <span class="text-muted">N/A</span>
+            {% endif %}
+          </td>
+          <td class="text-end">{{ p.supplier_lead_time_days }}d</td>
+          <td>
+            {% if p.risk_level == 'Critical' %}
+              <span class="badge badge-soft-danger">Critical</span>
+            {% elif p.risk_level == 'High' %}
+              <span class="badge badge-soft-warning">High</span>
+            {% elif p.risk_level == 'Moderate' %}
+              <span class="badge badge-soft-info">Moderate</span>
+            {% else %}
+              <span class="badge badge-soft-success">{{ 'Surplus' if p.is_surplus else 'Healthy' }}</span>
+            {% endif %}
+          </td>
+          <td>
+            <div class="ms-reasoning-box">{{ p.reasoning }}</div>
+          </td>
+          <td class="text-end">
+            <button
+              class="btn btn-sm btn-outline-primary text-nowrap"
+              onclick="openHistoryModal({{ p.facility_id }}, {{ p.medicine_id }}, '{{ p.medicine_name|e }}', '{{ p.facility_code|e }}', '{{ p.unit|e }}')"
+            >
+              <i class="bi bi-graph-up"></i> 30d
+            </button>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- 30-Day Consumption History Modal -->
+<div class="modal fade" id="historyModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title fw-bold" id="historyModalTitle">30-Day Daily Consumption</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div class="ms-chart-wrap">
+          <canvas id="historyChartCanvas"></canvas>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+let historyModal;
+let historyChart;
+
+document.addEventListener('DOMContentLoaded', () => {
+  historyModal = new bootstrap.Modal(document.getElementById('historyModal'));
+});
+
+async function openHistoryModal(facilityId, medicineId, medName, facCode, unit) {
+  document.getElementById('historyModalTitle').textContent = `${medName} (${facCode}) — 30-Day Consumption`;
+  try {
+    const data = await apiFetch(`/api/stockout/history/${facilityId}/${medicineId}`);
+    const labels = (data.series || []).map(s => s.date.slice(5));
+    const values = (data.series || []).map(s => s.quantity);
+
+    if (historyChart) historyChart.destroy();
+    historyChart = new Chart(document.getElementById('historyChartCanvas'), {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [{
+          label: `Daily Consumption (${unit})`,
+          data: values,
+          borderColor: '#0284c7',
+          backgroundColor: 'rgba(6, 182, 212, 0.15)',
+          fill: true,
+          tension: 0.3,
+          pointRadius: 3,
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: { y: { beginAtZero: true } }
+      }
+    });
+    historyModal.show();
+  } catch (err) {
+    showToast(err.message, 'danger');
+  }
+}
+</script>
+{% endblock %}

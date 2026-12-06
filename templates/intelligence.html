@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="ms-card mb-4 border-info">
+  <div class="p-3 d-flex align-items-start gap-3">
+    <div class="ms-kpi-icon bg-info-subtle text-info flex-shrink-0">
+      <i class="bi bi-cpu-fill"></i>
+    </div>
+    <div>
+      <h2 class="h6 fw-bold mb-1">Transparent, Explainable Decision Engine (Zero External AI APIs)</h2>
+      <p class="small text-muted mb-0">
+        MedSupply computes every risk score, wastage projection, redistribution route, and purchase quantity
+        using deterministic, auditable mathematical rules executed locally on your SQLite database. Every output
+        includes human-readable reasoning and supporting metrics so clinical supply teams can verify the logic before acting.
+      </p>
+    </div>
+  </div>
+</div>
+
+<!-- Transparent Rulebook -->
+<div class="row g-3 mb-4">
+  {% for rule in rules %}
+  <div class="col-md-6">
+    <div class="ms-card h-100 p-3">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <span class="badge badge-soft-info">{{ rule.domain }}</span>
+        <span class="small text-muted fw-semibold">Deterministic Rule</span>
+      </div>
+      <h3 class="h6 fw-bold mb-2">{{ rule.rule_name }}</h3>
+      <div class="bg-light border rounded p-2 font-monospace small mb-2">{{ rule.formula }}</div>
+      <div class="small text-dark mb-1"><strong>Thresholds:</strong> {{ rule.thresholds }}</div>
+      <div class="small text-muted">{{ rule.transparency_note }}</div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+
+<!-- Filterable Explainable Decision Feed -->
+<div class="ms-card">
+  <div class="ms-card-header flex-wrap">
+    <div>
+      <h2 class="ms-card-title">Unified Explainable Decision Feed</h2>
+      <div class="small text-muted">Prioritized operational alerts and recommendations across all modules</div>
+    </div>
+    <div class="d-flex gap-2 flex-wrap">
+      {% for dom in ['All', 'Stockout Risk', 'Redistribution', 'Expiry Risk', 'Procurement'] %}
+      <a
+        href="{{ url_for('pages.intelligence', domain=dom) }}"
+        class="btn btn-sm {% if selected_domain == dom %}btn-primary{% else %}btn-outline-secondary{% endif %}"
+      >{{ dom }}</a>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="p-3 d-flex flex-column gap-3">
+    {% for item in feed %}
+    <div class="border rounded-3 p-3 bg-white">
+      <div class="d-flex justify-content-between align-items-start gap-2 flex-wrap mb-2">
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+          <span class="badge {% if item.severity in ('Critical', 'Immediate') %}badge-soft-danger{% elif item.severity in ('High', 'Urgent') %}badge-soft-warning{% else %}badge-soft-info{% endif %}">
+            {{ item.domain }} &middot; {{ item.severity }}
+          </span>
+          <span class="fw-bold">{{ item.title }}</span>
+        </div>
+        <a href="{{ item.link }}" class="btn btn-sm btn-outline-primary">Open Module <i class="bi bi-arrow-right ms-1"></i></a>
+      </div>
+
+      <div class="ms-reasoning-box mb-2">{{ item.explanation }}</div>
+
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <div class="d-flex gap-2 flex-wrap">
+          {% for k, v in item.metrics.items() %}
+          <span class="badge badge-soft-secondary">{{ k }}: {{ v }}</span>
+          {% endfor %}
+        </div>
+        <div class="small fw-semibold text-primary">
+          <i class="bi bi-check2-circle me-1"></i>{{ item.action_hint }}
+        </div>
+      </div>
+    </div>
+    {% else %}
+    <div class="text-center text-muted py-4">No decision items found for this filter.</div>
+    {% endfor %}
+  </div>
+</div>
+
+{% endblock %}

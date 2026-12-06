@@ -1,0 +1,284 @@
+{% extends "base.html" %}
+{% block content %}
+
+<!-- KPI Row -->
+<div class="row g-3 mb-4">
+  <div class="col-6 col-xl">
+    <div class="ms-kpi-card">
+      <div class="d-flex justify-content-between align-items-start mb-2">
+        <span class="ms-kpi-label">Medicines Tracked</span>
+        <div class="ms-kpi-icon bg-primary-subtle text-primary"><i class="bi bi-capsule"></i></div>
+      </div>
+      <div class="ms-kpi-value">{{ overview.kpis.total_medicines }}</div>
+      <div class="small text-muted mt-1">Essential SKU catalog</div>
+    </div>
+  </div>
+
+  <div class="col-6 col-xl">
+    <div class="ms-kpi-card">
+      <div class="d-flex justify-content-between align-items-start mb-2">
+        <span class="ms-kpi-label">Facilities Monitored</span>
+        <div class="ms-kpi-icon bg-info-subtle text-info"><i class="bi bi-hospital"></i></div>
+      </div>
+      <div class="ms-kpi-value">{{ overview.kpis.facilities_monitored }}</div>
+      <div class="small text-muted mt-1">Regional care network</div>
+    </div>
+  </div>
+
+  <div class="col-6 col-xl">
+    <div class="ms-kpi-card">
+      <div class="d-flex justify-content-between align-items-start mb-2">
+        <span class="ms-kpi-label">At Risk of Stockout</span>
+        <div class="ms-kpi-icon bg-danger-subtle text-danger"><i class="bi bi-exclamation-triangle-fill"></i></div>
+      </div>
+      <div class="ms-kpi-value text-danger">{{ overview.kpis.medicines_at_risk }}</div>
+      <div class="small text-muted mt-1">{{ overview.kpis.at_risk_facility_pairs }} facility-item alerts</div>
+    </div>
+  </div>
+
+  <div class="col-6 col-xl">
+    <div class="ms-kpi-card">
+      <div class="d-flex justify-content-between align-items-start mb-2">
+        <span class="ms-kpi-label">Expiring Soon (&le;90d)</span>
+        <div class="ms-kpi-icon bg-warning-subtle text-warning"><i class="bi bi-clock-history"></i></div>
+      </div>
+      <div class="ms-kpi-value text-warning">{{ overview.kpis.medicines_expiring_soon }}</div>
+      <div class="small text-muted mt-1">{{ overview.kpis.expiring_batches_90d }} batches (${{ "%.2f"|format(overview.kpis.potential_wastage_value) }} risk)</div>
+    </div>
+  </div>
+
+  <div class="col-12 col-xl">
+    <div class="ms-kpi-card">
+      <div class="d-flex justify-content-between align-items-start mb-2">
+        <span class="ms-kpi-label">Recommended Transfers</span>
+        <div class="ms-kpi-icon bg-success-subtle text-success"><i class="bi bi-arrow-left-right"></i></div>
+      </div>
+      <div class="ms-kpi-value text-primary">{{ overview.kpis.recommended_transfers }}</div>
+      <div class="small text-muted mt-1">Awaiting human approval</div>
+    </div>
+  </div>
+</div>
+
+<!-- Charts Row -->
+<div class="row g-3 mb-4">
+  <div class="col-lg-7">
+    <div class="ms-card h-100">
+      <div class="ms-card-header">
+        <div>
+          <h2 class="ms-card-title">Stockout Forecast vs. Supplier Lead Time</h2>
+          <div class="small text-muted">Top 10 lowest-coverage items (Days Remaining vs. Lead Time)</div>
+        </div>
+        <a href="{{ url_for('pages.stockout') }}" class="btn btn-sm btn-outline-primary">Full Analysis</a>
+      </div>
+      <div class="p-3">
+        <div class="ms-chart-wrap">
+          <canvas id="stockoutForecastChart"></canvas>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-5">
+    <div class="ms-card h-100">
+      <div class="ms-card-header">
+        <div>
+          <h2 class="ms-card-title">Facility Usable Stock &amp; Risk Profile</h2>
+          <div class="small text-muted">Active usable units and stockout alerts by facility</div>
+        </div>
+        <a href="{{ url_for('pages.inventory') }}" class="btn btn-sm btn-outline-primary">Manage Stock</a>
+      </div>
+      <div class="p-3">
+        <div class="ms-chart-wrap">
+          <canvas id="facilityOverviewChart"></canvas>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Facility Table & AI Recommendations Panel -->
+<div class="row g-3">
+  <div class="col-lg-6">
+    <div class="ms-card h-100">
+      <div class="ms-card-header">
+        <div>
+          <h2 class="ms-card-title">Facility Inventory Overview</h2>
+          <div class="small text-muted">Live snapshot across monitored healthcare sites</div>
+        </div>
+        <span class="badge badge-soft-info px-2 py-1">{{ overview.facility_overview|length }} Facilities</span>
+      </div>
+      <div class="table-responsive">
+        <table class="table table-hover ms-table mb-0">
+          <thead>
+            <tr>
+              <th>Facility</th>
+              <th>Cold Chain</th>
+              <th class="text-end">Usable Units</th>
+              <th class="text-center">Critical / High</th>
+              <th class="text-center">Surplus</th>
+              <th class="text-center">Expiring</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for f in overview.facility_overview %}
+            <tr>
+              <td>
+                <div class="fw-semibold">{{ f.name }}</div>
+                <div class="small text-muted">{{ f.code }} &middot; {{ f.facility_type }} ({{ f.city }})</div>
+              </td>
+              <td>
+                {% if f.cold_chain_capable %}
+                  <span class="badge badge-soft-info"><i class="bi bi-snow2 me-1"></i>Yes</span>
+                {% else %}
+                  <span class="badge badge-soft-secondary">No</span>
+                {% endif %}
+              </td>
+              <td class="text-end fw-semibold">{{ "{:,}".format(f.total_usable_units) }}</td>
+              <td class="text-center">
+                {% if f.critical_count > 0 %}
+                  <span class="badge badge-soft-danger">{{ f.critical_count }} Crit</span>
+                {% endif %}
+                {% if f.high_risk_count > 0 %}
+                  <span class="badge badge-soft-warning">{{ f.high_risk_count }} High</span>
+                {% endif %}
+                {% if f.critical_count == 0 and f.high_risk_count == 0 %}
+                  <span class="badge badge-soft-success">0</span>
+                {% endif %}
+              </td>
+              <td class="text-center">
+                <span class="badge badge-soft-success">{{ f.surplus_count }}</span>
+              </td>
+              <td class="text-center">
+                {% if f.expiring_batches_count > 0 %}
+                  <span class="badge badge-soft-warning">{{ f.expiring_batches_count }}</span>
+                {% else %}
+                  <span class="text-muted">0</span>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="ms-card h-100">
+      <div class="ms-card-header">
+        <div>
+          <h2 class="ms-card-title"><i class="bi bi-cpu text-info me-1"></i> AI Recommendations Panel</h2>
+          <div class="small text-muted">Explainable, rule-based operational priorities</div>
+        </div>
+        <a href="{{ url_for('pages.intelligence') }}" class="btn btn-sm btn-outline-primary">All Decisions</a>
+      </div>
+      <div class="p-3 d-flex flex-column gap-2" style="max-height: 410px; overflow-y: auto;">
+        {% for rec in overview.ai_recommendations %}
+        <div class="border rounded-3 p-3 bg-white">
+          <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              <span class="badge {% if rec.severity in ('Critical', 'Immediate') %}badge-soft-danger{% elif rec.severity in ('High', 'Urgent') %}badge-soft-warning{% else %}badge-soft-info{% endif %}">
+                {{ rec.domain }} &middot; {{ rec.severity }}
+              </span>
+              <span class="fw-semibold small">{{ rec.title }}</span>
+            </div>
+            <a href="{{ rec.link }}" class="btn btn-xs btn-sm btn-light border text-nowrap">Inspect</a>
+          </div>
+          <div class="small text-muted mb-1">{{ rec.explanation }}</div>
+          <div class="small fw-medium text-primary"><i class="bi bi-arrow-right-circle me-1"></i>{{ rec.action_hint }}</div>
+        </div>
+        {% else %}
+        <div class="text-center text-muted py-4">No urgent operational recommendations at this moment.</div>
+        {% endfor %}
+      </div>
+    </div>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+const forecastData = {{ overview.forecast_chart | tojson }};
+const facilityData = {{ overview.facility_overview | tojson }};
+
+// Stockout Forecast Chart
+new Chart(document.getElementById('stockoutForecastChart'), {
+  type: 'bar',
+  data: {
+    labels: forecastData.map(d => d.label),
+    datasets: [
+      {
+        label: 'Days Until Stockout',
+        data: forecastData.map(d => d.days_left),
+        backgroundColor: forecastData.map(d =>
+          d.risk_level === 'Critical' ? '#ef4444' :
+          d.risk_level === 'High' ? '#f59e0b' : '#06b6d4'
+        ),
+        borderRadius: 6,
+      },
+      {
+        label: 'Supplier Lead Time (Days)',
+        data: forecastData.map(d => d.lead_time),
+        type: 'line',
+        borderColor: '#0f172a',
+        backgroundColor: '#0f172a',
+        borderWidth: 2,
+        borderDash: [5, 4],
+        pointRadius: 4,
+        tension: 0.2,
+      }
+    ]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: {
+      legend: { position: 'bottom' },
+      tooltip: {
+        callbacks: {
+          title: (items) => forecastData[items[0].dataIndex].full_label
+        }
+      }
+    },
+    scales: {
+      y: { beginAtZero: true, title: { display: true, text: 'Days' } }
+    }
+  }
+});
+
+// Facility Overview Chart
+new Chart(document.getElementById('facilityOverviewChart'), {
+  type: 'bar',
+  data: {
+    labels: facilityData.map(f => f.code),
+    datasets: [
+      {
+        label: 'Usable Units',
+        data: facilityData.map(f => f.total_usable_units),
+        backgroundColor: '#0284c7',
+        borderRadius: 6,
+      }
+    ]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: {
+      legend: { position: 'bottom' },
+      tooltip: {
+        callbacks: {
+          afterLabel: (ctx) => {
+            const f = facilityData[ctx.dataIndex];
+            return `Critical: ${f.critical_count} | High: ${f.high_risk_count} | Surplus: ${f.surplus_count}`;
+          }
+        }
+      }
+    },
+    scales: {
+      y: { beginAtZero: true, title: { display: true, text: 'Units' } }
+    }
+  }
+});
+</script>
+{% endblock %}

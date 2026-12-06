@@ -1,0 +1,344 @@
+{% extends "base.html" %}
+{% block content %}
+
+<!-- Summary Cards -->
+<div class="row g-3 mb-4">
+  <div class="col-6 col-md-3">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Recommended Transfers</div>
+      <div class="ms-kpi-value text-primary mt-1">{{ redist_data.summary.total_recommended }}</div>
+      <div class="small text-muted">{{ redist_data.summary.pending_review_count }} awaiting human review</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Total Units Suggested</div>
+      <div class="ms-kpi-value mt-1">{{ "{:,}".format(redist_data.summary.total_units_recommended) }}</div>
+      <div class="small text-muted">Zero auto-execution</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Wastage Rescued</div>
+      <div class="ms-kpi-value text-success mt-1">{{ "{:,}".format(redist_data.summary.total_wastage_rescued) }}</div>
+      <div class="small text-muted">Units saved from expiry</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Human Decisions Logged</div>
+      <div class="ms-kpi-value mt-1">{{ redist_data.summary.approved_count + redist_data.summary.executed_count }}</div>
+      <div class="small text-muted">{{ redist_data.summary.executed_count }} dispatched &middot; {{ redist_data.summary.rejected_count }} rejected</div>
+    </div>
+  </div>
+</div>
+
+<!-- Configurable Transport & Safety Constraints -->
+<div class="ms-card mb-4">
+  <div class="ms-card-header">
+    <div>
+      <h2 class="ms-card-title"><i class="bi bi-sliders text-info me-1"></i> Configurable Transport &amp; Safety Constraints</h2>
+      <div class="small text-muted">Adjust network constraints to recalculate feasible, safety-protected transfers</div>
+    </div>
+  </div>
+  <form method="GET" action="{{ url_for('pages.redistribution') }}" class="p-3">
+    <div class="row g-3 align-items-end">
+      <div class="col-6 col-md-2">
+        <label class="form-label small fw-semibold mb-1">Max Distance (km)</label>
+        <input type="number" name="max_distance_km" class="form-control form-control-sm" min="5" max="2000" step="5" value="{{ redist_data.constraints.max_distance_km }}" />
+      </div>
+      <div class="col-6 col-md-2">
+        <label class="form-label small fw-semibold mb-1">Min Transfer Qty</label>
+        <input type="number" name="min_transfer_qty" class="form-control form-control-sm" min="1" max="500" value="{{ redist_data.constraints.min_transfer_qty }}" />
+      </div>
+      <div class="col-6 col-md-2">
+        <label class="form-label small fw-semibold mb-1">Max Transfer Qty</label>
+        <input type="number" name="max_transfer_qty" class="form-control form-control-sm" min="10" max="50000" value="{{ redist_data.constraints.max_transfer_qty }}" />
+      </div>
+      <div class="col-6 col-md-2">
+        <label class="form-label small fw-semibold mb-1">Min Shelf Life (d)</label>
+        <input type="number" name="min_expiry_buffer_days" class="form-control form-control-sm" min="1" max="365" value="{{ redist_data.constraints.min_expiry_buffer_days }}" />
+      </div>
+      <div class="col-6 col-md-2">
+        <label class="form-label small fw-semibold mb-1">Donor Buffer (d)</label>
+        <input type="number" name="donor_buffer_days" class="form-control form-control-sm" min="7" max="90" value="{{ redist_data.constraints.donor_buffer_days }}" />
+      </div>
+      <div class="col-6 col-md-2">
+        <div class="form-check form-switch mb-2">
+          <input class="form-check-input" type="checkbox" id="coldChainSwitch" name="respect_cold_chain" value="true" {% if redist_data.constraints.respect_cold_chain %}checked{% endif %} />
+          <label class="form-check-label small fw-semibold" for="coldChainSwitch">Cold Chain Check</label>
+        </div>
+        <button type="submit" class="btn btn-sm btn-primary w-100">Recalculate</button>
+      </div>
+    </div>
+  </form>
+</div>
+
+<!-- Recommended Transfers -->
+<div class="ms-card mb-4">
+  <div class="ms-card-header">
+    <div>
+      <h2 class="ms-card-title">Recommended Inter-Facility Transfers (Human Approval Required)</h2>
+      <div class="small text-muted">Transfers are never automatically executed; an authorized coordinator must approve each transfer.</div>
+    </div>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-hover ms-table mb-0">
+      <thead>
+        <tr>
+          <th>Medicine &amp; Batch</th>
+          <th>Source Facility</th>
+          <th>Destination Facility</th>
+          <th class="text-end">Quantity</th>
+          <th style="min-width: 310px;">Decision Reasoning</th>
+          <th class="text-end">Human Review</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in redist_data.recommendations %}
+        <tr>
+          <td>
+            <div class="fw-semibold">{{ r.medicine_name }}</div>
+            <div class="small text-muted font-monospace">Batch {{ r.batch_number }} (exp {{ r.batch_expiry }})</div>
+            {% if r.requires_cold_chain %}
+              <span class="badge badge-soft-info mt-1"><i class="bi bi-snow2 me-1"></i>Cold Chain</span>
+            {% endif %}
+          </td>
+          <td>
+            <div class="fw-semibold">{{ r.source_facility_name }}</div>
+            <div class="small text-muted">{{ r.source_code }} &middot; Keeps {{ r.source_days_after }}d</div>
+          </td>
+          <td>
+            <div class="fw-semibold">{{ r.dest_facility_name }}</div>
+            <div class="small text-muted">{{ r.dest_code }} &middot; {{ r.dest_days_before }}d &rarr; <strong class="text-success">{{ r.dest_days_after }}d</strong> ({{ r.distance_km }} km)</div>
+          </td>
+          <td class="text-end">
+            <span class="fs-6 fw-bold text-primary">{{ "{:,}".format(r.recommended_qty) }}</span>
+            <div class="small text-muted">{{ r.unit }}</div>
+          </td>
+          <td>
+            <div class="ms-reasoning-box">{{ r.reason }}</div>
+          </td>
+          <td class="text-end text-nowrap">
+            {% if r.status == 'Already Reviewed' %}
+              <span class="badge badge-soft-secondary">Logged Below</span>
+            {% else %}
+              <button
+                class="btn btn-sm btn-success me-1"
+                onclick='openDecisionModal({{ r | tojson }}, "Approved")'
+              >
+                <i class="bi bi-check-lg"></i> Approve
+              </button>
+              <button
+                class="btn btn-sm btn-outline-danger"
+                onclick='openDecisionModal({{ r | tojson }}, "Rejected")'
+              >
+                <i class="bi bi-x-lg"></i> Reject
+              </button>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr>
+          <td colspan="6" class="text-center py-4 text-muted">
+            No feasible redistribution transfers found under the current transport constraints.
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{% if redist_data.skipped_by_constraints %}
+<div class="ms-card mb-4">
+  <div class="ms-card-header">
+    <h2 class="ms-card-title text-muted">Blocked Candidates (Transport / Cold-Chain Constraints)</h2>
+  </div>
+  <div class="p-3">
+    <div class="row g-2">
+      {% for s in redist_data.skipped_by_constraints %}
+      <div class="col-md-6">
+        <div class="border rounded-3 p-2 small bg-light">
+          <strong>{{ s.medicine_name }}</strong> ({{ s.source }} &rarr; {{ s.destination }}):
+          <span class="text-danger">{{ s.constraint }}</span>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<!-- Human Decision Audit & Dispatch Log -->
+<div class="ms-card">
+  <div class="ms-card-header">
+    <div>
+      <h2 class="ms-card-title">Human Approval &amp; Dispatch Audit Log</h2>
+      <div class="small text-muted">Approved transfers remain staged until explicitly dispatched by authorized staff</div>
+    </div>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-hover ms-table mb-0">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Medicine</th>
+          <th>Route</th>
+          <th class="text-end">Qty</th>
+          <th>Status</th>
+          <th>Reviewed By</th>
+          <th>Timestamp</th>
+          <th class="text-end">Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for d in redist_data.decision_history %}
+        <tr>
+          <td class="text-muted">#{{ d.id }}</td>
+          <td class="fw-semibold">{{ d.medicine_name }}</td>
+          <td>{{ d.source_facility_name }} ({{ d.source_code }}) &rarr; {{ d.dest_facility_name }} ({{ d.dest_code }})</td>
+          <td class="text-end fw-bold">{{ "{:,}".format(d.quantity) }} {{ d.unit }}</td>
+          <td>
+            {% if d.status == 'Approved' %}
+              <span class="badge badge-soft-info">Approved (Ready)</span>
+            {% elif d.status == 'Executed' %}
+              <span class="badge badge-soft-success">Dispatched</span>
+            {% else %}
+              <span class="badge badge-soft-danger">Rejected</span>
+            {% endif %}
+          </td>
+          <td>
+            <div>{{ d.decided_by }}</div>
+            {% if d.reviewer_note %}
+            <div class="small text-muted">{{ d.reviewer_note }}</div>
+            {% endif %}
+          </td>
+          <td class="small text-muted">{{ d.decided_at }}</td>
+          <td class="text-end">
+            {% if d.status == 'Approved' %}
+            <button class="btn btn-sm btn-primary" onclick="executeTransfer({{ d.id }})">
+              <i class="bi bi-truck me-1"></i> Dispatch Now
+            </button>
+            {% else %}
+            <span class="text-muted small">—</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr>
+          <td colspan="8" class="text-center py-4 text-muted">No human transfer decisions recorded yet.</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Human Approval Modal -->
+<div class="modal fade" id="decisionModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" onsubmit="submitDecision(event)">
+      <div class="modal-header">
+        <h5 class="modal-title fw-bold" id="decisionModalTitle">Human Review Confirmation</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div id="decisionSummaryBox" class="ms-reasoning-box mb-3"></div>
+        <div class="mb-3">
+          <label class="form-label small fw-semibold" for="reviewerNameInput">Authorized Reviewer Name</label>
+          <input id="reviewerNameInput" type="text" class="form-control" required placeholder="e.g. Dr. A. Nair (Supply Pharmacist)" />
+        </div>
+        <div class="mb-3">
+          <label class="form-label small fw-semibold" for="transferQtyInput">Transfer Quantity</label>
+          <input id="transferQtyInput" type="number" class="form-control" min="1" required />
+        </div>
+        <div>
+          <label class="form-label small fw-semibold" for="reviewerNoteInput">Reviewer Note (Optional)</label>
+          <input id="reviewerNoteInput" type="text" class="form-control" placeholder="e.g. Verified cold-chain courier slot" />
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="decisionConfirmBtn">Confirm Decision</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+let decisionModal;
+let pendingRec = null;
+let pendingAction = 'Approved';
+
+document.addEventListener('DOMContentLoaded', () => {
+  decisionModal = new bootstrap.Modal(document.getElementById('decisionModal'));
+});
+
+function openDecisionModal(rec, action) {
+  pendingRec = rec;
+  pendingAction = action;
+  document.getElementById('decisionModalTitle').textContent =
+    action === 'Approved' ? 'Approve Recommended Transfer' : 'Reject Recommended Transfer';
+  document.getElementById('decisionSummaryBox').innerHTML =
+    `<strong>${escapeHtml(rec.medicine_name)}</strong>: ${escapeHtml(rec.source_code)} &rarr; ${escapeHtml(rec.dest_code)}<br>` +
+    `Batch: <code>${escapeHtml(rec.batch_number)}</code> (exp ${escapeHtml(rec.batch_expiry)})<br>` +
+    `${escapeHtml(rec.reason)}`;
+  document.getElementById('transferQtyInput').value = rec.recommended_qty;
+  document.getElementById('reviewerNameInput').value = '';
+  document.getElementById('reviewerNoteInput').value = '';
+
+  const btn = document.getElementById('decisionConfirmBtn');
+  btn.className = action === 'Approved' ? 'btn btn-success' : 'btn btn-danger';
+  btn.textContent = action === 'Approved' ? 'Record Approval' : 'Record Rejection';
+  decisionModal.show();
+}
+
+async function submitDecision(e) {
+  e.preventDefault();
+  if (!pendingRec) return;
+
+  const payload = {
+    medicine_id: pendingRec.medicine_id,
+    source_facility_id: pendingRec.source_facility_id,
+    dest_facility_id: pendingRec.dest_facility_id,
+    batch_id: pendingRec.batch_id,
+    quantity: Number(document.getElementById('transferQtyInput').value),
+    status: pendingAction,
+    decided_by: document.getElementById('reviewerNameInput').value.trim(),
+    reviewer_note: document.getElementById('reviewerNoteInput').value.trim(),
+    reason: pendingRec.reason,
+  };
+
+  try {
+    const res = await apiFetch('/api/redistribution/decision', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    decisionModal.hide();
+    showToast(res.message, 'success');
+    setTimeout(() => window.location.reload(), 650);
+  } catch (err) {
+    showToast(err.message, 'danger');
+  }
+}
+
+async function executeTransfer(decisionId) {
+  const dispatcher = prompt('Enter authorized dispatcher name to execute this approved stock movement:');
+  if (!dispatcher || !dispatcher.trim()) return;
+  try {
+    const res = await apiFetch(`/api/redistribution/execute/${decisionId}`, {
+      method: 'POST',
+      body: JSON.stringify({ executed_by: dispatcher.trim() }),
+    });
+    showToast(res.message, 'success');
+    setTimeout(() => window.location.reload(), 650);
+  } catch (err) {
+    showToast(err.message, 'danger');
+  }
+}
+</script>
+{% endblock %}

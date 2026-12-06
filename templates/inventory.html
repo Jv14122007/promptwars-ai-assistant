@@ -1,0 +1,278 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="ms-card mb-4">
+  <div class="p-3">
+    <div class="row g-2 align-items-end">
+      <div class="col-md-3">
+        <label class="form-label small fw-semibold mb-1" for="filterFacility">Filter by Facility</label>
+        <select id="filterFacility" class="form-select form-select-sm" onchange="loadInventory()">
+          <option value="">All Facilities</option>
+          {% for f in facilities %}
+          <option value="{{ f.id }}">{{ f.name }} ({{ f.code }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small fw-semibold mb-1" for="filterMedicine">Filter by Medicine</label>
+        <select id="filterMedicine" class="form-select form-select-sm" onchange="loadInventory()">
+          <option value="">All Medicines</option>
+          {% for m in medicines %}
+          <option value="{{ m.id }}">{{ m.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-3">
+        <label class="form-label small fw-semibold mb-1" for="filterSearch">Search Batch / SKU</label>
+        <input id="filterSearch" type="text" class="form-control form-control-sm" placeholder="e.g. AMX-2601A" oninput="loadInventory()" />
+      </div>
+      <div class="col-md-3 d-flex gap-2 justify-content-md-end">
+        <button class="btn btn-sm btn-outline-secondary" type="button" onclick="clearInventoryFilters()">Reset</button>
+        <button class="btn btn-sm btn-primary" type="button" onclick="openAddModal()">
+          <i class="bi bi-plus-lg me-1"></i> Add Batch
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="ms-card">
+  <div class="ms-card-header">
+    <div>
+      <h2 class="ms-card-title">Medicine Inventory Batches</h2>
+      <div class="small text-muted">FEFO-ordered batch tracking across all monitored healthcare facilities</div>
+    </div>
+    <span id="batchCountBadge" class="badge badge-soft-info px-3 py-2">Loading...</span>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-hover ms-table mb-0">
+      <thead>
+        <tr>
+          <th>Facility</th>
+          <th>Medicine</th>
+          <th>Batch Number</th>
+          <th class="text-end">Quantity</th>
+          <th>Expiry Date</th>
+          <th>Status</th>
+          <th class="text-end">Actions</th>
+        </tr>
+      </thead>
+      <tbody id="inventoryTableBody">
+        <tr><td colspan="7" class="text-center py-4 text-muted">Loading inventory batches...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Add / Edit Batch Modal -->
+<div class="modal fade" id="batchModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog">
+    <form class="modal-content" id="batchForm" onsubmit="saveBatch(event)">
+      <div class="modal-header">
+        <h5 class="modal-title fw-bold" id="batchModalTitle">Add Inventory Batch</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="batchIdInput" />
+        <div id="batchFormError" class="alert alert-danger py-2 small d-none"></div>
+
+        <div class="mb-3">
+          <label class="form-label small fw-semibold" for="batchFacilityInput">Facility</label>
+          <select id="batchFacilityInput" class="form-select" required>
+            {% for f in facilities %}
+            <option value="{{ f.id }}">{{ f.name }} ({{ f.code }})</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="mb-3">
+          <label class="form-label small fw-semibold" for="batchMedicineInput">Medicine</label>
+          <select id="batchMedicineInput" class="form-select" required>
+            {% for m in medicines %}
+            <option value="{{ m.id }}">{{ m.name }} ({{ m.unit }})</option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="row g-3 mb-3">
+          <div class="col-md-6">
+            <label class="form-label small fw-semibold" for="batchNumberInput">Batch Number</label>
+            <input id="batchNumberInput" type="text" class="form-control" maxlength="40" required placeholder="e.g. AMX-2609X" />
+          </div>
+          <div class="col-md-6">
+            <label class="form-label small fw-semibold" for="batchQtyInput">Quantity</label>
+            <input id="batchQtyInput" type="number" class="form-control" min="0" step="1" required />
+          </div>
+        </div>
+
+        <div class="row g-3">
+          <div class="col-md-6">
+            <label class="form-label small fw-semibold" for="batchExpiryInput">Expiry Date</label>
+            <input id="batchExpiryInput" type="date" class="form-control" required />
+          </div>
+          <div class="col-md-6">
+            <label class="form-label small fw-semibold" for="batchReceivedInput">Received Date</label>
+            <input id="batchReceivedInput" type="date" class="form-control" required />
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="batchSaveBtn">Save Batch</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+let batchModal;
+let currentBatches = [];
+
+document.addEventListener('DOMContentLoaded', () => {
+  batchModal = new bootstrap.Modal(document.getElementById('batchModal'));
+  loadInventory();
+});
+
+function statusBadge(status, days) {
+  if (status === 'Expired') return `<span class="badge badge-soft-danger">Expired (${Math.abs(days)}d ago)</span>`;
+  if (status === 'Expiring <=30d') return `<span class="badge badge-soft-danger">Expiring in ${days}d</span>`;
+  if (status === 'Expiring <=60d') return `<span class="badge badge-soft-warning">Expiring in ${days}d</span>`;
+  if (status === 'Expiring <=90d') return `<span class="badge badge-soft-info">Expiring in ${days}d</span>`;
+  if (status === 'Depleted') return `<span class="badge badge-soft-secondary">Depleted</span>`;
+  return `<span class="badge badge-soft-success">Valid (${days}d)</span>`;
+}
+
+async function loadInventory() {
+  const facilityId = document.getElementById('filterFacility').value;
+  const medicineId = document.getElementById('filterMedicine').value;
+  const q = document.getElementById('filterSearch').value.trim();
+
+  const params = new URLSearchParams();
+  if (facilityId) params.set('facility_id', facilityId);
+  if (medicineId) params.set('medicine_id', medicineId);
+  if (q) params.set('q', q);
+
+  try {
+    const data = await apiFetch(`/api/inventory?${params.toString()}`);
+    currentBatches = data.batches || [];
+    document.getElementById('batchCountBadge').textContent = `${currentBatches.length} Batches`;
+    renderInventoryTable(currentBatches);
+  } catch (err) {
+    showToast(err.message, 'danger');
+  }
+}
+
+function renderInventoryTable(batches) {
+  const tbody = document.getElementById('inventoryTableBody');
+  if (!batches.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-muted">No matching inventory batches found.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = batches.map(b => `
+    <tr>
+      <td>
+        <div class="fw-semibold">${escapeHtml(b.facility_name)}</div>
+        <div class="small text-muted">${escapeHtml(b.facility_code)}</div>
+      </td>
+      <td>
+        <div class="fw-semibold">${escapeHtml(b.medicine_name)}</div>
+        <div class="small text-muted">${escapeHtml(b.sku)}${b.requires_cold_chain ? ' · <span class="text-info">Cold Chain</span>' : ''}</div>
+      </td>
+      <td><span class="font-monospace fw-medium">${escapeHtml(b.batch_number)}</span></td>
+      <td class="text-end fw-bold">${Number(b.quantity).toLocaleString()} <span class="fw-normal text-muted small">${escapeHtml(b.unit)}</span></td>
+      <td>${escapeHtml(b.expiry_date)}</td>
+      <td>${statusBadge(b.expiry_status, b.days_to_expiry)}</td>
+      <td class="text-end text-nowrap">
+        <button class="btn btn-sm btn-outline-primary me-1" onclick="openEditModal(${b.id})" title="Edit batch">
+          <i class="bi bi-pencil"></i>
+        </button>
+        <button class="btn btn-sm btn-outline-danger" onclick="deleteBatch(${b.id}, '${escapeHtml(b.batch_number)}')" title="Delete batch">
+          <i class="bi bi-trash"></i>
+        </button>
+      </td>
+    </tr>
+  `).join('');
+}
+
+function clearInventoryFilters() {
+  document.getElementById('filterFacility').value = '';
+  document.getElementById('filterMedicine').value = '';
+  document.getElementById('filterSearch').value = '';
+  loadInventory();
+}
+
+function openAddModal() {
+  document.getElementById('batchModalTitle').textContent = 'Add Inventory Batch';
+  document.getElementById('batchIdInput').value = '';
+  document.getElementById('batchForm').reset();
+  document.getElementById('batchFormError').classList.add('d-none');
+  const today = new Date().toISOString().slice(0, 10);
+  const future = new Date(Date.now() + 120 * 86400000).toISOString().slice(0, 10);
+  document.getElementById('batchReceivedInput').value = today;
+  document.getElementById('batchExpiryInput').value = future;
+  batchModal.show();
+}
+
+function openEditModal(id) {
+  const b = currentBatches.find(x => x.id === id);
+  if (!b) return;
+  document.getElementById('batchModalTitle').textContent = `Edit Batch ${b.batch_number}`;
+  document.getElementById('batchIdInput').value = b.id;
+  document.getElementById('batchFacilityInput').value = b.facility_id;
+  document.getElementById('batchMedicineInput').value = b.medicine_id;
+  document.getElementById('batchNumberInput').value = b.batch_number;
+  document.getElementById('batchQtyInput').value = b.quantity;
+  document.getElementById('batchExpiryInput').value = b.expiry_date;
+  document.getElementById('batchReceivedInput').value = b.received_date;
+  document.getElementById('batchFormError').classList.add('d-none');
+  batchModal.show();
+}
+
+async function saveBatch(e) {
+  e.preventDefault();
+  const id = document.getElementById('batchIdInput').value;
+  const errEl = document.getElementById('batchFormError');
+  errEl.classList.add('d-none');
+
+  const payload = {
+    facility_id: Number(document.getElementById('batchFacilityInput').value),
+    medicine_id: Number(document.getElementById('batchMedicineInput').value),
+    batch_number: document.getElementById('batchNumberInput').value.trim(),
+    quantity: Number(document.getElementById('batchQtyInput').value),
+    expiry_date: document.getElementById('batchExpiryInput').value,
+    received_date: document.getElementById('batchReceivedInput').value,
+  };
+
+  try {
+    if (id) {
+      await apiFetch(`/api/inventory/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
+      showToast('Inventory batch updated.', 'success');
+    } else {
+      await apiFetch('/api/inventory', { method: 'POST', body: JSON.stringify(payload) });
+      showToast('Inventory batch added.', 'success');
+    }
+    batchModal.hide();
+    loadInventory();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('d-none');
+  }
+}
+
+async function deleteBatch(id, batchNumber) {
+  if (!confirm(`Delete batch ${batchNumber}? This will update stockout and redistribution calculations.`)) {
+    return;
+  }
+  try {
+    await apiFetch(`/api/inventory/${id}`, { method: 'DELETE' });
+    showToast(`Deleted batch ${batchNumber}.`, 'success');
+    loadInventory();
+  } catch (err) {
+    showToast(err.message, 'danger');
+  }
+}
+</script>
+{% endblock %}

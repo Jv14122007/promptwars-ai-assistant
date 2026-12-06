@@ -1,0 +1,193 @@
+{% extends "base.html" %}
+{% block content %}
+
+<!-- Summary Cards -->
+<div class="row g-3 mb-4">
+  <div class="col-6 col-md-3">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Purchase Lines Suggested</div>
+      <div class="ms-kpi-value text-primary mt-1">{{ plan.summary.total_items }}</div>
+      <div class="small text-muted">{{ plan.summary.immediate_count }} Immediate &middot; {{ plan.summary.urgent_count }} Urgent</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Gross Est. Spend</div>
+      <div class="ms-kpi-value mt-1">${{ "{:,.2f}".format(plan.summary.total_estimated_spend) }}</div>
+      <div class="small text-muted">Without redistribution</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Net Spend (With Transfers)</div>
+      <div class="ms-kpi-value text-info mt-1">${{ "{:,.2f}".format(plan.summary.net_estimated_spend) }}</div>
+      <div class="small text-muted">Target {{ plan.target_coverage_days }}d coverage</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Redistribution Savings</div>
+      <div class="ms-kpi-value text-success mt-1">${{ "{:,.2f}".format(plan.summary.potential_savings_from_redistribution) }}</div>
+      <div class="small text-muted">Avoided external spend</div>
+    </div>
+  </div>
+</div>
+
+<!-- Planning Parameters -->
+<div class="ms-card mb-4">
+  <form method="GET" action="{{ url_for('pages.procurement') }}" class="p-3">
+    <div class="row g-3 align-items-end">
+      <div class="col-md-4">
+        <label class="form-label small fw-semibold mb-1">Facility Filter</label>
+        <select name="facility_id" class="form-select form-select-sm">
+          <option value="">All Facilities</option>
+          {% for f in facilities %}
+          <option value="{{ f.id }}" {% if selected_facility == f.id %}selected{% endif %}>{{ f.name }} ({{ f.code }})</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-4">
+        <label class="form-label small fw-semibold mb-1">Target Post-Delivery Coverage (Days)</label>
+        <input type="number" name="target_coverage_days" class="form-control form-control-sm" min="7" max="180" value="{{ plan.target_coverage_days }}" />
+      </div>
+      <div class="col-md-4 d-flex gap-2">
+        <button type="submit" class="btn btn-sm btn-primary"><i class="bi bi-calculator me-1"></i> Recalculate Plan</button>
+        <a href="{{ url_for('pages.procurement') }}" class="btn btn-sm btn-outline-secondary">Reset</a>
+      </div>
+    </div>
+  </form>
+</div>
+
+<!-- Procurement Table -->
+<div class="ms-card mb-4">
+  <div class="ms-card-header">
+    <div>
+      <h2 class="ms-card-title">Suggested Purchase Orders &amp; Lead-Time Calculations</h2>
+      <div class="small text-muted">Triggered when Usable Stock &le; Reorder Point (Lead-Time Demand + Safety Stock)</div>
+    </div>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-hover ms-table mb-0">
+      <thead>
+        <tr>
+          <th>Facility &amp; Medicine</th>
+          <th class="text-end">Usable / Reorder Pt</th>
+          <th class="text-end">Lead Time</th>
+          <th class="text-end">Gross Order Qty</th>
+          <th class="text-end">Net After Transfers</th>
+          <th>Urgency</th>
+          <th style="min-width: 320px;">Procurement Explanation</th>
+          <th class="text-end">Review</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in plan.recommendations %}
+        <tr>
+          <td>
+            <div class="fw-semibold">{{ item.medicine_name }}</div>
+            <div class="small text-muted">{{ item.facility_name }} ({{ item.facility_code }})</div>
+          </td>
+          <td class="text-end">
+            <span class="fw-bold">{{ "{:,}".format(item.usable_stock) }}</span> / {{ "{:,}".format(item.reorder_point) }}
+            <div class="small text-muted">{{ item.avg_daily_consumption }}/day ({{ item.days_until_stockout }}d)</div>
+          </td>
+          <td class="text-end">{{ item.supplier_lead_time_days }}d</td>
+          <td class="text-end">
+            <span class="fw-bold text-primary">{{ "{:,}".format(item.suggested_order_qty) }}</span> {{ item.unit }}
+            <div class="small text-muted">${{ "{:,.2f}".format(item.estimated_cost) }}</div>
+          </td>
+          <td class="text-end">
+            <span class="fw-bold">{{ "{:,}".format(item.net_order_qty) }}</span> {{ item.unit }}
+            {% if item.inbound_transfer_qty > 0 %}
+            <div class="small text-success">-{{ "{:,}".format(item.inbound_transfer_qty) }} transfer</div>
+            {% endif %}
+          </td>
+          <td>
+            {% if item.urgency == 'Immediate' %}
+              <span class="badge badge-soft-danger">Immediate</span>
+            {% elif item.urgency == 'Urgent' %}
+              <span class="badge badge-soft-warning">Urgent</span>
+            {% else %}
+              <span class="badge badge-soft-info">Planned</span>
+            {% endif %}
+          </td>
+          <td><div class="ms-reasoning-box">{{ item.reasoning }}</div></td>
+          <td class="text-end text-nowrap">
+            <button class="btn btn-sm btn-outline-success" onclick='reviewProcurement({{ item | tojson }}, "Approved")'>Approve</button>
+          </td>
+        </tr>
+        {% else %}
+        <tr>
+          <td colspan="8" class="text-center py-4 text-muted">All monitored items are currently above reorder points.</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Procurement Approval Log -->
+<div class="ms-card">
+  <div class="ms-card-header">
+    <h2 class="ms-card-title">Procurement Approval Log</h2>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-hover ms-table mb-0">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Facility</th>
+          <th>Medicine</th>
+          <th class="text-end">Approved Qty</th>
+          <th>Status</th>
+          <th>Reviewed By</th>
+          <th>Timestamp</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for d in decisions %}
+        <tr>
+          <td>#{{ d.id }}</td>
+          <td>{{ d.facility_name }} ({{ d.facility_code }})</td>
+          <td class="fw-semibold">{{ d.medicine_name }}</td>
+          <td class="text-end fw-bold">{{ "{:,}".format(d.approved_qty or 0) }} {{ d.unit }}</td>
+          <td><span class="badge badge-soft-success">{{ d.status }}</span></td>
+          <td>{{ d.decided_by }}</td>
+          <td class="small text-muted">{{ d.decided_at }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="text-center py-3 text-muted">No procurement approvals recorded yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function reviewProcurement(item, status) {
+  const reviewer = prompt(`Approve purchase of ${item.net_order_qty} ${item.unit} of ${item.medicine_name} for ${item.facility_code}? Enter your name:`);
+  if (!reviewer || !reviewer.trim()) return;
+  try {
+    const res = await apiFetch('/api/procurement/decision', {
+      method: 'POST',
+      body: JSON.stringify({
+        facility_id: item.facility_id,
+        medicine_id: item.medicine_id,
+        recommended_qty: item.suggested_order_qty,
+        approved_qty: item.net_order_qty,
+        status,
+        decided_by: reviewer.trim(),
+        reason: item.reasoning,
+      }),
+    });
+    showToast(res.message, 'success');
+    setTimeout(() => window.location.reload(), 650);
+  } catch (err) {
+    showToast(err.message, 'danger');
+  }
+}
+</script>
+{% endblock %}

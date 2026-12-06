@@ -1,0 +1,201 @@
+{% extends "base.html" %}
+{% block content %}
+
+<!-- Bucket Summary Cards -->
+<div class="row g-3 mb-4">
+  <div class="col-6 col-lg-2">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Expired</div>
+      <div class="ms-kpi-value text-danger mt-1">{{ expiry_data.summary.bucket_counts.expired }}</div>
+      <div class="small text-muted">{{ "{:,}".format(expiry_data.summary.bucket_units.expired) }} units</div>
+    </div>
+  </div>
+  <div class="col-6 col-lg-2">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Expiring &le;30d</div>
+      <div class="ms-kpi-value text-danger mt-1">{{ expiry_data.summary.bucket_counts.within_30 }}</div>
+      <div class="small text-muted">{{ "{:,}".format(expiry_data.summary.bucket_units.within_30) }} units</div>
+    </div>
+  </div>
+  <div class="col-6 col-lg-2">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Expiring 31–60d</div>
+      <div class="ms-kpi-value text-warning mt-1">{{ expiry_data.summary.bucket_counts.within_60 }}</div>
+      <div class="small text-muted">{{ "{:,}".format(expiry_data.summary.bucket_units.within_60) }} units</div>
+    </div>
+  </div>
+  <div class="col-6 col-lg-2">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Expiring 61–90d</div>
+      <div class="ms-kpi-value text-info mt-1">{{ expiry_data.summary.bucket_counts.within_90 }}</div>
+      <div class="small text-muted">{{ "{:,}".format(expiry_data.summary.bucket_units.within_90) }} units</div>
+    </div>
+  </div>
+  <div class="col-12 col-lg-4">
+    <div class="ms-kpi-card">
+      <div class="ms-kpi-label">Estimated Wastage (&le;90d)</div>
+      <div class="ms-kpi-value text-warning mt-1">{{ "{:,}".format(expiry_data.summary.total_wastage_units) }} <span class="fs-6 fw-normal text-muted">units</span></div>
+      <div class="small text-muted">At-risk value: <strong>${{ "%.2f"|format(expiry_data.summary.total_wastage_value) }}</strong></div>
+    </div>
+  </div>
+</div>
+
+<!-- Chart & Filters -->
+<div class="row g-3 mb-4">
+  <div class="col-lg-5">
+    <div class="ms-card h-100">
+      <div class="ms-card-header">
+        <h2 class="ms-card-title">Expiry Horizon Breakdown</h2>
+      </div>
+      <div class="p-3">
+        <div class="ms-chart-wrap" style="height: 230px;">
+          <canvas id="expiryBucketChart"></canvas>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-7">
+    <div class="ms-card h-100">
+      <div class="ms-card-header">
+        <h2 class="ms-card-title">Filter Batches &amp; FEFO Wastage Simulation</h2>
+      </div>
+      <div class="p-3">
+        <form method="GET" action="{{ url_for('pages.expiry') }}" class="row g-3 mb-3">
+          <div class="col-md-5">
+            <label class="form-label small fw-semibold mb-1">Facility</label>
+            <select name="facility_id" class="form-select form-select-sm">
+              <option value="">All Facilities</option>
+              {% for f in facilities %}
+              <option value="{{ f.id }}" {% if selected_facility == f.id %}selected{% endif %}>{{ f.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-5">
+            <label class="form-label small fw-semibold mb-1">Medicine</label>
+            <select name="medicine_id" class="form-select form-select-sm">
+              <option value="">All Medicines</option>
+              {% for m in medicines %}
+              <option value="{{ m.id }}" {% if selected_medicine == m.id %}selected{% endif %}>{{ m.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="col-md-2 d-flex align-items-end">
+            <button type="submit" class="btn btn-sm btn-primary w-100">Filter</button>
+          </div>
+        </form>
+
+        <div class="ms-reasoning-box">
+          <strong>How FEFO Wastage Estimation Works:</strong> Batches for each medicine at a facility are ordered by
+          earliest expiry date first. Earlier batches absorb expected daily consumption first; any remaining units in a batch
+          that exceed consumption capacity before its expiry date are flagged as <strong>potential wastage</strong>.
+        </div>
+
+        <div class="d-flex flex-wrap gap-2 mt-3">
+          <button class="btn btn-sm btn-outline-dark active" onclick="filterExpiryBucket('all', this)">All Batches</button>
+          <button class="btn btn-sm btn-outline-danger" onclick="filterExpiryBucket('expired', this)">Expired</button>
+          <button class="btn btn-sm btn-outline-danger" onclick="filterExpiryBucket('within_30', this)">&le; 30 Days</button>
+          <button class="btn btn-sm btn-outline-warning" onclick="filterExpiryBucket('within_60', this)">31–60 Days</button>
+          <button class="btn btn-sm btn-outline-info" onclick="filterExpiryBucket('within_90', this)">61–90 Days</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Batches Table -->
+<div class="ms-card">
+  <div class="ms-card-header">
+    <h2 class="ms-card-title">Batch Expiry &amp; Wastage Intelligence</h2>
+    <span class="badge badge-soft-info px-3 py-2">{{ expiry_data.batches|length }} Active Batches</span>
+  </div>
+  <div class="table-responsive">
+    <table class="table table-hover ms-table mb-0" id="expiryTable">
+      <thead>
+        <tr>
+          <th>Facility &amp; Medicine</th>
+          <th>Batch</th>
+          <th>Expiry</th>
+          <th class="text-end">Batch Qty</th>
+          <th class="text-end">Expected Used</th>
+          <th class="text-end">Est. Wastage</th>
+          <th style="min-width: 320px;">FEFO Wastage Reasoning</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for b in expiry_data.batches %}
+        <tr data-bucket="{{ b.bucket_key }}">
+          <td>
+            <div class="fw-semibold">{{ b.medicine_name }}</div>
+            <div class="small text-muted">{{ b.facility_name }} ({{ b.facility_code }})</div>
+          </td>
+          <td class="font-monospace">{{ b.batch_number }}</td>
+          <td>
+            <div>{{ b.expiry_date }}</div>
+            {% if b.bucket_key == 'expired' %}
+              <span class="badge badge-soft-danger">Expired ({{ b.days_to_expiry }}d)</span>
+            {% elif b.bucket_key == 'within_30' %}
+              <span class="badge badge-soft-danger">&le;30d ({{ b.days_to_expiry }}d)</span>
+            {% elif b.bucket_key == 'within_60' %}
+              <span class="badge badge-soft-warning">31-60d ({{ b.days_to_expiry }}d)</span>
+            {% elif b.bucket_key == 'within_90' %}
+              <span class="badge badge-soft-info">61-90d ({{ b.days_to_expiry }}d)</span>
+            {% else %}
+              <span class="badge badge-soft-success">{{ b.days_to_expiry }}d</span>
+            {% endif %}
+          </td>
+          <td class="text-end fw-semibold">{{ "{:,}".format(b.quantity) }} <span class="small text-muted">{{ b.unit }}</span></td>
+          <td class="text-end">{{ "{:,}".format(b.expected_consumed_before_expiry) }}</td>
+          <td class="text-end">
+            {% if b.potential_wastage_units > 0 %}
+              <span class="fw-bold text-danger">{{ "{:,}".format(b.potential_wastage_units) }}</span>
+              <div class="small text-muted">${{ "%.2f"|format(b.potential_wastage_value) }}</div>
+            {% else %}
+              <span class="badge badge-soft-success">0</span>
+            {% endif %}
+          </td>
+          <td><div class="ms-reasoning-box">{{ b.reasoning }}</div></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+const bucketCounts = {{ expiry_data.summary.bucket_counts | tojson }};
+new Chart(document.getElementById('expiryBucketChart'), {
+  type: 'doughnut',
+  data: {
+    labels: ['Expired', '<= 30 Days', '31-60 Days', '61-90 Days', '> 90 Days'],
+    datasets: [{
+      data: [
+        bucketCounts.expired,
+        bucketCounts.within_30,
+        bucketCounts.within_60,
+        bucketCounts.within_90,
+        bucketCounts.healthy,
+      ],
+      backgroundColor: ['#991b1b', '#ef4444', '#f59e0b', '#06b6d4', '#10b981'],
+      borderWidth: 2,
+      borderColor: '#ffffff'
+    }]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: { legend: { position: 'right' } }
+  }
+});
+
+function filterExpiryBucket(bucket, btn) {
+  btn.parentElement.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.querySelectorAll('#expiryTable tbody tr').forEach(row => {
+    row.style.display = (bucket === 'all' || row.dataset.bucket === bucket) ? '' : 'none';
+  });
+}
+</script>
+{% endblock %}
